@@ -1,31 +1,31 @@
-# Install Document Toolkit V8.5.1 in Open WebUI
+# Install Document Toolkit V8.5.2 in Open WebUI
 
 You need permission to create Workspace tools and a model that supports tool calls. The toolkit uses the server's Python environment. It needs no separate provider key or general code execution setting. Existing installations of Pillow, pypdf and PyMuPDF enable optional features. The toolkit does not install packages.
 
-Choose one method below. The V8.5 installer now contains 8.5.1. If V8.5 is already installed, replace its source with the latest TXT and save. The JSON uses the same tool ID, so importing it a second time may cause a duplicate ID error. The JSON file lets you install V8.5 separately without pasting code into the editor. Keep the earlier version disabled in the test chat. Start a fresh private saved chat for the fictional pilot.
+Choose one method below. The V8.5 installer now contains 8.5.2. If V8.5 is already installed, replace its source with the latest TXT and save. The JSON uses the same tool ID, so importing it a second time may cause a duplicate ID error. The JSON file lets you install V8.5 separately without pasting code into the editor. Keep the earlier version disabled in the test chat. Start a fresh private saved chat for the fictional pilot.
 
 ## Import the JSON file
 
 1. Open [DocumentToolkit-V8.5.json](DocumentToolkit-V8.5.json) and select **Download raw file**.
 2. In Open WebUI, go to **Workspace → Tools** and choose **Import Tools** from the tools menu.
 3. Select the downloaded JSON file. Review the code before confirming the import. Workspace tools run Python on the server.
-4. Confirm that **Document Toolkit V8.5.1** appears and that access is private. If the ID already exists, check the installed version before making changes.
+4. Confirm that **Document Toolkit V8.5.2** appears and that access is private. If the ID already exists, check the installed version before making changes.
 
 ## Install by copying the source
 
 1. Open [DocumentToolkit.txt](DocumentToolkit.txt) and select **Copy raw file**. Include the opening version block.
-2. In **Workspace → Tools**, select **+ Create**. Name the tool **Document Toolkit V8.5.1**.
+2. In **Workspace → Tools**, select **+ Create**. Name the tool **Document Toolkit V8.5.2**.
 3. Replace all starter code with the copied text. Review it, keep access private and save. If creation is unavailable, ask your administrator to check Workspace permissions.
 
 ## Verify the installation
 
-Start a new private, saved chat. Use **+** beside the message box to enable **Document Toolkit V8.5.1**. Leave earlier versions disabled. If available, select **Native** under **Model controls → Controls → Advanced Params → Function Calling**.
+Start a new private, saved chat. Use **+** beside the message box to enable **Document Toolkit V8.5.2**. Leave earlier versions disabled. If available, select **Native** under **Model controls → Controls → Advanced Params → Function Calling**.
 
 Before attaching files, send this prompt.
 
 > Call check_capabilities. Show me the version, signed-in context, optional features and output extension policy. Do not open files or create anything.
 
-Expand the tool call and check for version **8.5.1** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
+Expand the tool call and check for version **8.5.2** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
 
 ## Review and edit multiple worksheets
 
@@ -47,10 +47,18 @@ For sheet_edits_json, use the following content. Pass the batch key and file pos
 
 Open the downloaded workbook and recalculate. Review!C6 should show 151 and Review!D6 should show 6. Compare the original and revised copies side by side.
 
-- Inspect one rectangular range per visible sheet, up to 12 sheets and 200 cells total. Empty cells with no stored record are omitted. Conditional formatting can change the displayed color after recalculation. Theme and indexed colors are reported as references.
-- Edit up to 12 visible tabs in one copy, with up to 200 literal changes per tab and 1,000 changed cells overall. Use existing formatted cells when possible. A newly inserted cell may have no explicit style. If any edit fails, the tool returns no copy.
+- Inspect one rectangular range per visible sheet, up to 20 visible sheets, 200 cells per range and 400 cells total. Empty cells with no stored record are omitted. Conditional formatting can change the displayed color after recalculation. Theme and indexed colors are reported as references.
+- Edit up to 20 visible tabs in one copy, with up to 200 literal changes per tab and 1,000 changed cells overall. Use existing formatted cells when possible. A newly inserted cell may have no explicit style. If any edit fails, the tool returns no copy.
 - The checks compare stored styles, existing cell style assignments, row settings and worksheet layout, including conditional rules, merged ranges and column widths. They cannot guarantee identical display across spreadsheet applications. Verify text fit, recalculation and conditional colors in Excel.
 - Rich-text replacements, non-anchor merged cells, locked cells, direct edits to sheets with native Excel tables, pivot workbooks and unsupported formula ranges can be rejected. Use the existing single-sheet operation for explicit styling, array formulas or a supported table refresh.
+
+### Fast 20-tab test
+
+Upload TwentyTabs.xlsx from the local test package in a fresh saved chat. The shortcut {"*":"A5:D9"} reads the same range across all visible worksheets in one call. If there are more than 20 visible tabs, name the ones to inspect explicitly. Shorten the range if the combined response exceeds 32,000 characters.
+
+> List the files once. Use a single read_table call with ranges_json set to {"*":"A5:D9"}. Summarize the 20 visible worksheets without printing every cell. In one edit_excel call using sheet_edits_json, set B6 to 145 on Review and each Region tab and set C2 to 151 on Invoice Detail. Keep formatting and save one copy. Stop if a tab is missing or an edit fails.
+
+The wildcard works only for reading. For edits, explicitly name each requested worksheet in the same call. Keep the same batch key until the inventory changes. Check edited_sheets, checked_cells and formatting_checked. This test should report 20 changed cells across 20 tabs.
 
 ## Test the transaction review
 
