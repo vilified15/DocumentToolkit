@@ -1,10 +1,14 @@
 # Document Toolkit
 
-Version 8.3.0 for Open WebUI.
+Version 8.4.0 for Open WebUI.
+
+V8.4 supports multiple uploads in one private saved chat and reopening eligible PDF, XLSX and ZIP outputs by filename or reuse ID. Use a separate chat for each project. The toolkit checks the full upload inventory on the active branch.
+
+Upload a ZIP to list and use supported documents inside it. Create a revised archive by selecting members and optionally specifying new folder paths. The installation guide includes limits and a test prompt.
 
 ## Installation
 
-[Detailed installation guide](../Install-V8.3.md) · [JSON import file](../DocumentToolkit-V8.3.json)
+[Detailed installation guide](../Install-V8.4.md) · [JSON import file](../DocumentToolkit-V8.4.json)
 
 For manual installation, follow these steps.
 
