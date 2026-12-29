@@ -1,6 +1,8 @@
 # Document Toolkit
 
-Version 8.5.0 for Open WebUI.
+Version 8.5.1 for Open WebUI.
+
+Inspect ranges on several visible XLSX tabs with `read_table` and `ranges_json`. Apply a set of value and formula changes in one copy with `edit_excel` and `sheet_edits_json`. The toolkit checks stored styles and worksheet layout before returning the file. See the installation guide for limits.
 
 Use `review_transactions` for totals, vendor groups, possible duplicates and selected columns from a transaction export. Use `list_files` once and request the summary before paging through details. It can flag filename candidates for review. It does not verify document contents or post entries.
 

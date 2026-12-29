@@ -1,33 +1,58 @@
-# Install Document Toolkit V8.5 in Open WebUI
+# Install Document Toolkit V8.5.1 in Open WebUI
 
 You need permission to create Workspace tools and a model that supports tool calls. The toolkit uses the server's Python environment. It needs no separate provider key or general code execution setting. Existing installations of Pillow, pypdf and PyMuPDF enable optional features. The toolkit does not install packages.
 
-Choose one method below. The JSON file lets you install V8.5 separately without pasting code into the editor. Keep the earlier version disabled in the test chat. Start a fresh private saved chat for the fictional pilot.
+Choose one method below. The V8.5 installer now contains 8.5.1. If V8.5 is already installed, replace its source with the latest TXT and save. The JSON uses the same tool ID, so importing it a second time may cause a duplicate ID error. The JSON file lets you install V8.5 separately without pasting code into the editor. Keep the earlier version disabled in the test chat. Start a fresh private saved chat for the fictional pilot.
 
 ## Import the JSON file
 
 1. Open [DocumentToolkit-V8.5.json](DocumentToolkit-V8.5.json) and select **Download raw file**.
 2. In Open WebUI, go to **Workspace → Tools** and choose **Import Tools** from the tools menu.
 3. Select the downloaded JSON file. Review the code before confirming the import. Workspace tools run Python on the server.
-4. Confirm that **Document Toolkit V8.5** appears and that access is private. If the ID already exists, check the installed version before making changes.
+4. Confirm that **Document Toolkit V8.5.1** appears and that access is private. If the ID already exists, check the installed version before making changes.
 
 ## Install by copying the source
 
 1. Open [DocumentToolkit.txt](DocumentToolkit.txt) and select **Copy raw file**. Include the opening version block.
-2. In **Workspace → Tools**, select **+ Create**. Name the tool **Document Toolkit V8.5**.
+2. In **Workspace → Tools**, select **+ Create**. Name the tool **Document Toolkit V8.5.1**.
 3. Replace all starter code with the copied text. Review it, keep access private and save. If creation is unavailable, ask your administrator to check Workspace permissions.
 
 ## Verify the installation
 
-Start a new private, saved chat. Use **+** beside the message box to enable **Document Toolkit V8.5**. Leave earlier versions disabled. If available, select **Native** under **Model controls → Controls → Advanced Params → Function Calling**.
+Start a new private, saved chat. Use **+** beside the message box to enable **Document Toolkit V8.5.1**. Leave earlier versions disabled. If available, select **Native** under **Model controls → Controls → Advanced Params → Function Calling**.
 
 Before attaching files, send this prompt.
 
 > Call check_capabilities. Show me the version, signed-in context, optional features and output extension policy. Do not open files or create anything.
 
-Expand the tool call and check for version **8.5.0** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
+Expand the tool call and check for version **8.5.1** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
 
-## Test the transaction review first
+## Review and edit multiple worksheets
+
+Start with a fictional workbook. The local example package includes TestData/Prior.xlsx. Upload that file alone and send this prompt.
+
+> Call list_files, then use read_table with ranges_json to inspect Review!A5:E7 and Invoice Detail!A1:C3. Tell me the formulas, number formats and stored fill colors. Do not assume a color means an input is editable. In a single edit_excel call use sheet_edits_json to set Review!B6 to 145, Invoice Detail!C2 to 151 and Review!C6 to a live formula referencing Invoice Detail!C2. Preserve all formatting. Save a copy and report whether the formatting check passed.
+
+The ranges_json argument is a JSON string with this content.
+
+```json
+{"Review":"A5:E7","Invoice Detail":"A1:C3"}
+```
+
+For sheet_edits_json, use the following content. Pass the batch key and file position as usual. Leave single-sheet edit options empty.
+
+```json
+{"Review":{"values":{"B6":145},"formulas":{"C6":"='Invoice Detail'!C2"}},"Invoice Detail":{"values":{"C2":151}}}
+```
+
+Open the downloaded workbook and recalculate. Review!C6 should show 151 and Review!D6 should show 6. Compare the original and revised copies side by side.
+
+- Inspect one rectangular range per visible sheet, up to 12 sheets and 200 cells total. Empty cells with no stored record are omitted. Conditional formatting can change the displayed color after recalculation. Theme and indexed colors are reported as references.
+- Edit up to 12 visible tabs in one copy, with up to 200 literal changes per tab and 1,000 changed cells overall. Use existing formatted cells when possible. A newly inserted cell may have no explicit style. If any edit fails, the tool returns no copy.
+- The checks compare stored styles, existing cell style assignments, row settings and worksheet layout, including conditional rules, merged ranges and column widths. They cannot guarantee identical display across spreadsheet applications. Verify text fit, recalculation and conditional colors in Excel.
+- Rich-text replacements, non-anchor merged cells, locked cells, direct edits to sheets with native Excel tables, pivot workbooks and unsupported formula ranges can be rejected. Use the existing single-sheet operation for explicit styling, array formulas or a supported table refresh.
+
+## Test the transaction review
 
 Extract the distribution package locally. Keep Supporting-150.zip zipped. In a new private saved chat, enable only V8.5 and attach Export-150.xlsx and Supporting-150.zip together. Use this prompt.
 
