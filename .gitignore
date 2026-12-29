@@ -12,3 +12,5 @@ baseline/ResultsV4.zip
 !/.github/
 /.github/*
 !/.github/README.md
+!/DocumentToolkit-V8.3.json
+!/Install-V8.3.md

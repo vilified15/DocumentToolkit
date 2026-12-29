@@ -4,6 +4,10 @@ Version 8.3.0 for Open WebUI.
 
 ## Installation
 
+[Detailed installation guide](../Install-V8.3.md) · [JSON import file](../DocumentToolkit-V8.3.json)
+
+For manual installation, follow these steps.
+
 1. Open DocumentToolkit.txt and copy its entire contents.
 2. In Workspace → Tools, create a private tool and replace the starter code with the copied text.
 3. Save the tool and enable it from the + menu in a new private saved chat.
