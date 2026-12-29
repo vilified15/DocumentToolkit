@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+.ruff_cache/
+baseline/v4proof*
+baseline/ResultsV4.zip
+
+# Publish only the distribution files. Add new paths explicitly after review.
+/*
+!/.gitignore
+!/DocumentToolkit.py
+!/DocumentToolkit.txt
+!/.github/
+/.github/*
+!/.github/README.md
