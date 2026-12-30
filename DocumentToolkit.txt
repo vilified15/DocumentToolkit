@@ -1,7 +1,7 @@
 """
 title: Document Toolkit
 description: Build coding reviews and reconcile evidence. Summarize and review transaction exports, read CSV/XLSX, roll forward workbooks with formulas and refreshed backup, group images and PDFs, and generate reconciliation packets.
-version: 9.0.0
+version: 9.2.0
 """
 
 import asyncio
@@ -338,7 +338,8 @@ def archive_members(raw, slots, budget, allowed):
 class _Inventory:
     """Validate each attachment, retaining bytes only for this operation's selection."""
 
-    def __init__(self, keep=None, listing=False):
+    def __init__(self, keep=None, listing=False, fingerprints=None):
+        self.fingerprints = fingerprints
         self.keep = keep
         self.listing = listing
         self.data = []
@@ -364,6 +365,8 @@ class _Inventory:
             len(self.data) < MAX_FILES and self.budget >= 0,
             "Limit 250 files and 250 MiB after ZIP expansion.",
         )
+        if self.fingerprints is not None and label.startswith(("PDF ", "Image ")):
+            self.fingerprints[len(self.data) + 1] = checksum or digest(content)
         if self.listing:
             value = checksum or digest(content)
         elif self.keep is None or len(self.data) + 1 in self.keep:
@@ -417,7 +420,16 @@ async def history_outputs(links, uid, scopes, branch):
     return versions
 
 
-async def batch(meta, files, user, reuse, discover=False, keep=None, table_only=False):
+async def batch(
+    meta,
+    files,
+    user,
+    reuse,
+    discover=False,
+    keep=None,
+    table_only=False,
+    fingerprints=None,
+):
     turns, links, branch = await source_turn(meta, user)
     require(
         sum(len(group) for _, group in turns) <= MAX_FILES,
@@ -440,7 +452,7 @@ async def batch(meta, files, user, reuse, discover=False, keep=None, table_only=
     )
     resolved_ids = []
     by_name = any(value.lower().endswith((".pdf", ".xlsx", ".zip")) for value in reuse)
-    inv = _Inventory(keep, discover)
+    inv = _Inventory(keep, discover, fingerprints)
     identity = []
     allowed = None
     checked_policy = False
@@ -907,7 +919,7 @@ def preview_pages(raw, available):
         yield buf.getvalue(), im.width, im.height
 
 
-def backup_sheet(z, sources, main, rel, links, standalone):
+def backup_sheet(z, sources, main, rel, links, standalone, coding=False):
     from xml.sax.saxutils import escape
     import math
 
@@ -928,10 +940,12 @@ def backup_sheet(z, sources, main, rel, links, standalone):
                     if standalone
                     else f"Input {position}   |   Preview unavailable. Open {filename} in the ZIP."
                 )
+            origin = "Coding" if coding else "Index"
+            target = coding[position] if coding else index
             rows.append(
-                f'<row r="{top}" ht="24" customHeight="1"><c r="A{top}" s="3" t="inlineStr"><is><t>Back to Index</t></is></c><c r="B{top}" s="1" t="inlineStr"><is><t>{escape(label)}</t></is></c></row>'
+                f'<row r="{top}" ht="24" customHeight="1"><c r="A{top}" s="3" t="inlineStr"><is><t>Back to {origin}</t></is></c><c r="B{top}" s="1" t="inlineStr"><is><t>{escape(label)}</t></is></c></row>'
             )
-            returns.append(f'<hyperlink ref="A{top}" location="Index!A{index}"/>')
+            returns.append(f'<hyperlink ref="A{top}" location="{origin}!A{target}"/>')
             if not data:
                 top += 3
                 continue
@@ -976,8 +990,17 @@ def backup_sheet(z, sources, main, rel, links, standalone):
     return targets, bool(media), unavailable
 
 
-def sheet(rows, fields, plan, orders, sources=None, standalone=False, coding=False):
-    if sources:
+def sheet(
+    rows,
+    fields,
+    plan,
+    orders,
+    sources=None,
+    standalone=False,
+    coding=False,
+    preview_links=None,
+):
+    if sources and not coding:
         require(
             len(fields) < 24 and all(h.strip().casefold() != "backup" for h in rows[0]),
             "Reserve Backup and use up to 23 other columns.",
@@ -1015,8 +1038,22 @@ def sheet(rows, fields, plan, orders, sources=None, standalone=False, coding=Fal
         extra_sheet = extra_types = ""
         if sources:
             targets, drawings, unavailable = backup_sheet(
-                z, sources, main, rel, links, standalone
+                z,
+                sources,
+                main,
+                rel,
+                links,
+                standalone or bool(coding),
+                coding if sources and isinstance(coding, dict) else False,
             )
+            if coding:
+                require(
+                    not unavailable,
+                    "PDF rendering unavailable. Omit these preview IDs.",
+                )
+                preview_links.update(
+                    {sources[i - 2][1]: f"Backups!A{top}" for i, top in targets.items()}
+                )
             for index in unavailable:
                 row = list(rows[index - 1])
                 row[visible - 1] = "See original PDF" if standalone else "PDF in ZIP"
@@ -1112,7 +1149,7 @@ def sheet(rows, fields, plan, orders, sources=None, standalone=False, coding=Fal
             xml.append(
                 f'<dataValidations count="1"><dataValidation type="list" allowBlank="0" showErrorMessage="1" sqref="P2:P{len(rows)}"><formula1>"Pending,Hold,Reviewed"</formula1></dataValidation></dataValidations>'
             )
-        if sources:
+        if sources and not coding:
             xml.append("<hyperlinks>")
             for i, top in targets.items():
                 xml.append(
@@ -2133,6 +2170,10 @@ def table_data(data, labels, file_id, tab="", settings=None):
         )
     tab = tab or next(iter(names))
     require(tab in names, "Select a visible worksheet by exact name.")
+    return _read_tab(parts, names, tab)
+
+
+def _read_tab(parts, names, tab):
     shared = (
         [text_value(x) for x in xmlroot(parts["xl/sharedStrings.xml"])]
         if "xl/sharedStrings.xml" in parts
@@ -2259,8 +2300,8 @@ def transaction_review(
     records_only=False,
 ):
     """Read one literal transaction table. Never infer an amount or drop a duplicate."""
-    if view == "progress":
-        return coding_progress(data, labels, file_id, start, limit)
+    if view in ("progress", "validate"):
+        return coding_progress(data, labels, file_id, start, limit, view == "validate")
     require(
         view in ("summary", "rows", "exceptions", "vendors")
         and type(start) is int
@@ -2513,7 +2554,7 @@ def pack(parts):
     return raw
 
 
-def make_book(rows, sources=None, coding=False):
+def make_book(rows, sources=None, coding=False, preview_links=None):
     rows = rectangular(rows)
     require(len(rows[0]) <= 24, "New tables support up to 24 columns.")
     require(all(isinstance(x, str) and x.strip() for x in rows[0]), "Use text headers.")
@@ -2524,6 +2565,7 @@ def make_book(rows, sources=None, coding=False):
         [],
         sources,
         coding=coding,
+        preview_links=preview_links,
     )
 
 
@@ -4068,6 +4110,12 @@ def spreadsheet(action, data, labels, p):
         not any(n.startswith("xl/pivotTables/") for n in parts),
         "Use Excel to revise a pivot workbook, or rebuild from source.",
     )
+    if {"Coding", "Progress", "Prior Coding", "Support", "Files"} <= names.keys():
+        require(
+            action == "revise" and "Controls" in names,
+            "Regenerate legacy reviews with current controls.",
+        )
+        return _record_review(parts, names, p, tab)
     if action == "revise" and p.get("sheet_edits_json"):
         return edit_sheets(parts, names, p)
     if action == "summary":
@@ -4658,14 +4706,16 @@ def _support_rows(data, labels, support_id, support_tab, support_json):
     return "Extracted", records
 
 
-def _coding_links(records, support, opposite):
+def _coding_links(records, support, opposite, days=0):
+    from datetime import date
+
     # Require a unique candidate in BOTH directions. Do not greedily consume rows.
     def key(v, issues, reverse=False):
         if issues or not v.get("vendor") or not Decimal(v["amount"]):
             return None
         return (
             _normalized(v["vendor"]),
-            v["date"],
+            date.fromisoformat(v["date"]).toordinal(),
             Decimal(v["amount"]) * (-1 if reverse else 1),
         )
 
@@ -4699,7 +4749,12 @@ def _coding_links(records, support, opposite):
                 issues.append("support needs review")
                 continue
             comparison = key(evidence, problems, opposite)
-            if k != comparison:
+            if (
+                not comparison
+                or k[0] != comparison[0]
+                or k[2] != comparison[2]
+                or abs(k[1] - comparison[1]) > days
+            ):
                 if comparison:
                     issues.extend(
                         field + " mismatch"
@@ -4711,7 +4766,11 @@ def _coding_links(records, support, opposite):
                 else:
                     issues.append("invalid support")
                 continue
-        possible = buckets.get(k, [])
+        possible = [
+            j
+            for delta in range(-days, days + 1)
+            for j in buckets.get((k[0], k[1] + delta, k[2]), [])
+        ]
         filtered = [
             j
             for j in possible
@@ -4754,16 +4813,249 @@ CODING_HEADERS = (
 )
 
 
-def coding_progress(data, labels, file_id, start, limit):
+def _review_rows(parts, tab):
+    names = tabs(parts)
+    require(tab in names, "Missing review tab. Rebuild from the originals.")
+    _, _, rows, formulas = _read_tab(parts, names, tab)
+    require(not formulas, "Review data must contain literal values.")
+    return rows
+
+
+def _review_digest(parts):
+    # Detect accidental edits, not a signature or an authorization boundary.
+    values = []
+    for tab in (
+        "Coding",
+        "Support",
+        "Prior Coding",
+        "Files",
+        "Accounts",
+        "Allocations",
+        "Exceptions",
+    ):
+        rows = _review_rows(parts, tab)
+        if tab == "Coding":
+            rows = [rows[0]] + [r[:14] for r in rows[1:]]
+        values.append(rows)
+    if "Requests" in tabs(parts):
+        values.append(_review_rows(parts, "Requests"))
+        _, _, progress, _ = _read_tab(parts, tabs(parts), "Progress")
+        # The two recalculated counters are allowed to change.
+        progress[2][1] = progress[3][1] = ""
+        values.append(progress)
+    return digest(
+        json.dumps(
+            values, default=lambda x: str(x.normalize()), ensure_ascii=False
+        ).encode()
+    )
+
+
+def _decisions(parts):
+    controls = _review_rows(parts, "Controls")
+    require(
+        controls[1] == ["Source fingerprint", _review_digest(parts)],
+        "Review sources changed. Approvals invalid. Regenerate from the original inputs.",
+    )
+    rows = _review_rows(parts, "Coding")
+    require(rows[0] == list(CODING_HEADERS) and len(rows) > 1, "Invalid review layout.")
+    allowed = {r[0] for r in _review_rows(parts, "Accounts")[1:]}
+    for i, r in enumerate(rows[1:], 2):
+        account, decision, note = r[14:]
+        require(
+            decision in ("Pending", "Hold", "Reviewed")
+            and isinstance(account, str)
+            and account == account.strip()
+            and (not account or not allowed or account in allowed),
+            f"Check account and decision on Coding row {i}.",
+        )
+    return rows
+
+
+def _record_review(parts, names, params, tab):
+    from datetime import datetime, timezone
+
+    require(
+        tab == "Coding"
+        and not any(
+            params.get(k)
+            for k in (
+                "sheet_edits_json",
+                "copy_to",
+                "backup_tab",
+                "new_tab",
+                "highlight_cells",
+                "source_id",
+            )
+        )
+        and all(
+            params.get(k, default) == default
+            for k, default in (
+                ("styles_json", "{}"),
+                ("formulas_json", "{}"),
+                ("rules_json", "[]"),
+            )
+        ),
+        "Review workbook. Use changes_json on Coding O:Q only.",
+    )
+    before = _decisions(parts)
+    changes = parse(params["changes_json"])
+    require(
+        isinstance(changes, dict)
+        and changes
+        and all(
+            re.fullmatch("[OPQ][1-9][0-9]*", ref)
+            and 2 <= int(ref[1:]) <= len(before)
+            and isinstance(v, str)
+            for ref, v in changes.items()
+        ),
+        "Edit only text in Coding O:Q. Regenerate for changed sources.",
+    )
+    for i, r in enumerate(before[1:], 2):
+        if (
+            r[15] == "Reviewed"
+            and changes.get(f"O{i}", r[14]) != r[14]
+            and f"P{i}" not in changes
+        ):
+            changes[f"P{i}"] = "Pending"
+    patch_cells(parts, names[tab], changes)
+    after = _decisions(parts)
+    log = _review_rows(parts, "Change Log")
+    entries = {}
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for ref in sorted(changes):
+        i, j = coordinate(ref)
+        old, new = before[i - 1][j - 1], after[i - 1][j - 1]
+        if old != new:
+            row = len(log) + 1
+            log.append([stamp, ref, old, new])
+            entries.update({f"{c}{row}": v for c, v in zip("ABCD", log[-1])})
+    require(entries, "No decision changed.")
+    patch_cells(parts, names["Change Log"], entries, bulk=True)
+    raw = pack(parts)
+    require(_decisions(unpack(raw)) == after, "Saved decision check failed.")
+    return raw, dict(
+        edited=len(entries) // 4,
+        reviewed=sum(r[15] == "Reviewed" and bool(r[14]) for r in after[1:]),
+        recalculate=True,
+    )
+
+
+def _accounts(data, labels, fid, tab, column):
+    if not fid:
+        require(not tab, "Select the chart file.")
+        return []
+    rows, formulas = lookup(data, labels, fid, tab)
+    col = col_index(rows, column)
+    require(not formulas and len(rows) > 1, "Use a literal list of active accounts.")
+    accounts = [str(r[col]).strip() for r in rows[1:] if str(r[col]).strip()]
+    require(
+        accounts and len({_normalized(x) for x in accounts}) == len(accounts),
+        "Supply unique active accounts.",
+    )
+    return accounts
+
+
+def _allocations(spec, records, support, opposite, days):
+    from datetime import date
+
+    entries = parse(spec)
+    require(
+        isinstance(entries, list) and len(entries) <= 500,
+        "Use up to 500 explicit allocation lines.",
+    )
+    by_tx = {n: i for i, (n, _, _) in enumerate(records)}
+    by_doc = {n: j for j, (n, _, _) in enumerate(support)}
+    tx, docs = Counter(), Counter()
+    rows = [["Transaction row", "Support row", "Allocated amount", "Reference"]]
+    pairs = set()
+    for line in entries:
+        require(
+            isinstance(line, list)
+            and len(line) == 3
+            and all(type(x) is int for x in line[:2]),
+            "Use [transaction source row, support source row, positive amount].",
+        )
+        a, b, value = line
+        require(
+            a in by_tx and b in by_doc and (a, b) not in pairs,
+            "Unknown or duplicate allocation.",
+        )
+        pairs.add((a, b))
+        i, j = by_tx[a], by_doc[b]
+        _, v, issues = records[i]
+        _, w, problems = support[j]
+        amount = _transaction_amount(value)
+        require(
+            amount > 0
+            and not issues
+            and not problems
+            and v.get("vendor")
+            and _normalized(v["vendor"]) == _normalized(w.get("vendor", ""))
+            and abs(
+                (date.fromisoformat(v["date"]) - date.fromisoformat(w["date"])).days
+            )
+            <= days
+            and Decimal(v["amount"]) * Decimal(w["amount"]) * (-1 if opposite else 1)
+            > 0,
+            "Check allocation vendor, dates, signs or source flags.",
+        )
+        tx[i] += amount
+        docs[j] += amount
+        rows.append([a, b, amount, w.get("number", "")])
+    for totals, source in ((tx, records), (docs, support)):
+        for k, value in totals.items():
+            require(
+                value == abs(Decimal(source[k][1]["amount"])),
+                "Allocations must balance exactly on both sides.",
+            )
+            source[k][2].append("manual allocation – verify")
+    return rows, tx, docs
+
+
+def coding_progress(data, labels, file_id, start, limit, validate=False):
     require(
         type(start) is int and start >= 1 and type(limit) is int and 1 <= limit <= 200,
         "Choose a valid starting row and limit.",
     )
-    _, _, rows, formulas = table_data(data, labels, file_id, "Coding")
     require(
-        len(rows) > 1 and rows[0] == list(CODING_HEADERS) and not formulas,
-        "Use an unaltered V9 Coding layout with literal decisions.",
+        type(file_id) is int
+        and 1 <= file_id <= len(data)
+        and labels[file_id - 1].startswith("XLSX "),
+        "Select a review XLSX.",
     )
+    parts = unpack(data[file_id - 1])
+    rows = _decisions(parts)
+    if validate:
+        _, _, control, formulas = _read_tab(parts, tabs(parts), "Progress")
+        excluded = {
+            r[0] for r in rows[1:] if "check amount" in r[13] or "check date" in r[13]
+        }
+        total = sum((r[4] for r in rows[1:] if r[0] not in excluded), Decimal(0))
+        require(
+            control[1][1] == len(rows) - 1
+            and control[4][1] == total
+            and control[5][1] == len(excluded)
+            and set(formulas) == {"B3", "B4"},
+            "Progress controls changed. Rebuild the review.",
+        )
+        open_rows = [
+            i
+            for i, r in enumerate(rows[1:], 2)
+            if not r[14] or r[15] != "Reviewed" or (r[13] and not str(r[16]).strip())
+        ]
+        return json.dumps(
+            dict(
+                status="Needs review"
+                if open_rows or excluded or control[8][1]
+                else "Checks passed",
+                open_rows=len(open_rows),
+                first_rows=open_rows[:50],
+                excluded=len(excluded),
+                signed_total=str(total),
+                unpaired_support=int(control[8][1]),
+                notice="Checks workbook consistency only. Verify originals and approvals separately.",
+            )
+        )
     pending = []
     reviewed = 0
     for n, row in enumerate(rows[1:], 2):
@@ -4809,7 +5101,7 @@ def coding_progress(data, labels, file_id, start, limit):
     )
 
 
-def _review_navigation(parts, names, main, register, exceptions, files):
+def _review_navigation(parts, names, main, register, exceptions, files, previews):
     # Internal links only. Destinations are based on the original row order.
     def connect(tab, links):
         if not links:
@@ -4851,7 +5143,7 @@ def _review_navigation(parts, names, main, register, exceptions, files):
             if row[10]
         ]
         + [
-            (f"M{i}", f"Files!A{file_rows[row[11]]}")
+            (f"M{i}", previews.get(row[11], f"Files!A{file_rows[row[11]]}"))
             for i, row in enumerate(main[1:], 2)
             if row[11]
         ],
@@ -4863,6 +5155,9 @@ def _review_navigation(parts, names, main, register, exceptions, files):
         1,
     )
 
+    parts[path] = parts[path].replace(
+        b"<autoFilter ", b'<sheetProtection sheet="1" autoFilter="0"/><autoFilter ', 1
+    )
     # Append formats after adding tabs so all generated sheets share the base styles.
     with dom(parts, "xl/styles.xml") as doc:
         fills = doc.getElementsByTagNameNS(MAIN, "fills")[0]
@@ -4889,6 +5184,9 @@ def _review_navigation(parts, names, main, register, exceptions, files):
                 applyAlignment=1,
             )
             element(xf, "alignment", vertical="center", wrapText=1)
+            if idx == 3:
+                xf.setAttribute("applyProtection", "1")
+                element(xf, "protection", locked=0)
         fills.setAttribute("count", "5")
         formats.setAttribute("count", "6")
         parts["xl/styles.xml"] = doc.toxml(encoding="utf-8")
@@ -4907,18 +5205,37 @@ def coding_review(
     support_tab="",
     support_json="",
     support_sign="opposite",
+    chart_id=0,
+    chart_tab="",
+    chart_column="Account",
+    date_tolerance=0,
+    allocations_json="[]",
+    fingerprints=None,
+    preview_ids=None,
+    resume_id=0,
 ):
+    require(
+        type(date_tolerance) is int and 0 <= date_tolerance <= 31,
+        "Choose 0–31 calendar days.",
+    )
     require(
         support_sign in ("opposite", "same"), "Choose opposite or same support sign."
     )
     require(
-        all(type(i) is int and i >= 0 for i in (file_id, prior_id, support_id))
+        all(
+            type(i) is int and i >= 0 for i in (file_id, prior_id, support_id, chart_id)
+        )
         and file_id > 0,
         "Use numbered table positions.",
     )
     inputs = [
         (i, s)
-        for i, s in [(file_id, tab), (prior_id, prior_tab), (support_id, support_tab)]
+        for i, s in [
+            (file_id, tab),
+            (prior_id, prior_tab),
+            (support_id, support_tab),
+            (chart_id, chart_tab),
+        ]
         if i
     ]
     for i, s in inputs:
@@ -4955,7 +5272,18 @@ def coding_review(
         len(support) <= 5000 and len(prior_rows) <= 9999,
         "Reduce the support or history table.",
     )
-    links = _coding_links(records, support, support_sign == "opposite")
+    accounts = _accounts(data, labels, chart_id, chart_tab, chart_column)
+    allocations, split_tx, split_docs = _allocations(
+        allocations_json, records, support, support_sign == "opposite", date_tolerance
+    )
+    links = _coding_links(records, support, support_sign == "opposite", date_tolerance)
+    hashes = fingerprints or {
+        i: digest(raw)
+        for i, raw in enumerate(data, 1)
+        if raw and labels[i - 1].startswith(("PDF ", "Image "))
+    }
+    counts = Counter(hashes.values())
+    duplicate_ids = {i for i, h in hashes.items() if counts[h] > 1}
     reverse = {j: i for i, j in links.items()}
     docs = {}
     for i, label in enumerate(labels, 1):
@@ -5010,7 +5338,11 @@ def coding_review(
         code = ""
         if len(choices) == 1 and count >= 2:
             code = next(iter(choices))
-            suggested += 1
+            if accounts and code not in accounts:
+                issues.append("account outside chart")
+                code = ""
+            else:
+                suggested += 1
         elif len(choices) > 1:
             issues.append("conflicting prior accounts")
         else:
@@ -5027,16 +5359,22 @@ def coding_review(
             and "repeated reference" not in issues
         ):
             position = files[0]
+        if position in duplicate_ids:
+            issues.append("duplicate document bytes")
+        if j is not None and evidence["date"] != v["date"]:
+            issues.append("date within tolerance – verify")
         if position:
             used.add(position)
         else:
             issues.append("ambiguous backup" if files else "no backup candidate")
-        if j is None:
+        if j is None and i not in split_tx:
             issues.append(
                 "no unique register match" if support else "no support register"
             )
         status = (
-            "Register match"
+            "Allocated"
+            if i in split_tx
+            else "Register match"
             if j is not None
             else "Filename only"
             if position
@@ -5067,7 +5405,15 @@ def coding_review(
             ]
         )
     inventory_rows = [["File ID", "File", "Status"]] + [
-        [i, label, "Candidate" if i in used else "Unassigned"]
+        [
+            i,
+            label,
+            "Duplicate bytes"
+            if i in duplicate_ids
+            else "Candidate"
+            if i in used
+            else "Unassigned",
+        ]
         for i, label in enumerate(labels, 1)
         if label.startswith(("Image ", "PDF "))
     ]
@@ -5076,7 +5422,9 @@ def coding_review(
         included_amount=str(total),
         excluded_rows=excluded,
         register_matches=len(links),
-        unpaired_support=len(support) - len(links),
+        unpaired_support=len(support) - len(links) - len(split_docs),
+        allocated_transactions=len(split_tx),
+        duplicate_files=len(duplicate_ids),
         suggestions=suggested,
         exceptions=len(exceptions) - 1,
         unassigned_files=len(inventory_rows) - 1 - len(used),
@@ -5095,7 +5443,7 @@ def coding_review(
         [
             "Register matches",
             len(links),
-            "Unique vendor, date and amount. References must agree when both exist.",
+            f"Unique vendor and amount within {date_tolerance} days. Check references.",
         ],
         [
             "Amount convention",
@@ -5126,7 +5474,101 @@ def coding_review(
             "At least two distinct examples and one consistent account.",
         ],
     ]
-    parts = unpack(make_book(main, coding=True))
+    requests = [
+        ["Source row", "Date", "Vendor", "Reference", "Signed amount", "Action"]
+    ]
+    for row in main[1:]:
+        action = ""
+        if "duplicate document bytes" in row[13] or "ambiguous backup" in row[13]:
+            action = "Resolve duplicate or ambiguous documents"
+        elif row[9] == "Allocated":
+            action = "Verify allocated documents on Allocations"
+        elif not row[11]:
+            action = "Locate supporting document or request a copy"
+        elif row[9] != "Register match":
+            action = "Verify file contents against the transaction"
+        elif "date within tolerance" in row[13]:
+            action = "Confirm date difference"
+        if action:
+            requests.append(row[:5] + [action])
+    result["requests"] = len(requests) - 1
+    batch_signature = digest(
+        json.dumps(
+            [
+                [(i, s, digest(data[i - 1])) for i, s in inputs],
+                sorted(hashes.items()),
+                account_column,
+                chart_column,
+                date_tolerance,
+                support_sign,
+                header_row,
+                support_json,
+                allocations_json,
+            ]
+        ).encode()
+    )
+    log = [["UTC", "Cell", "Previous value", "New value"]]
+    require(
+        type(resume_id) is int and 0 <= resume_id <= len(labels),
+        "Invalid checkpoint ID.",
+    )
+    if resume_id:
+        require(
+            labels[resume_id - 1].startswith("XLSX ") and data[resume_id - 1],
+            "Select the latest saved review.",
+        )
+        prior = unpack(data[resume_id - 1])
+        prior_rows_saved = _decisions(prior)
+        controls = _review_rows(prior, "Controls")
+        require(
+            len(controls) >= 3
+            and controls[2] == ["Input fingerprint", batch_signature]
+            and len(prior_rows_saved) == len(main),
+            "Checkpoint inputs changed. No decisions copied.",
+        )
+        log = _review_rows(prior, "Change Log")
+        for new, old in zip(main[1:], prior_rows_saved[1:]):
+            new[14:] = old[14:]
+    completed = sum(r[15] == "Reviewed" and bool(r[14]) for r in main[1:])
+    progress[2][1] = completed
+    progress[3][1] = len(records) - completed
+    result.update(reviewed=completed, remaining=len(records) - completed)
+    previews = {}
+    sources = []
+    destinations = {r[11]: i for i, r in enumerate(main[1:], 2) if r[11]}
+    if preview_ids:
+        require(len(preview_ids) <= 60, "Select at most 60 preview pages.")
+        for i in select(preview_ids, len(data)):
+            require(
+                i in destinations and data[i - 1],
+                "Select a linked backup ID from Coding column L.",
+            )
+            raw = data[i - 1]
+            if is_pdf(raw):
+                require(
+                    pdf_render_available(),
+                    "PDF previews need existing PyMuPDF. Select images only.",
+                )
+            elif not png_stream(raw):
+                pixels(raw)
+            sources.append((raw, i, labels[i - 1]))
+    parts = unpack(
+        make_book(
+            main,
+            sources,
+            coding=destinations if sources else True,
+            preview_links=previews,
+        )
+    )
+    result["preview_files"] = len(previews)
+    result["preview_pages"] = sum(path.startswith("xl/media/") for path in parts)
+    shown = set(preview_ids or [])
+    if resume_id and len(controls) > 3:
+        shown.update(
+            select(parse(controls[3][1]), len(data)) if controls[3][1] != "[]" else []
+        )
+    result["next_preview_ids"] = sorted(set(destinations) - shown)[:10]
+    result["preview_files_remaining"] = len(set(destinations) - shown)
     parts[WB] = parts[WB].replace(b'name="Index"', b'name="Coding"', 1)
     for name, rows in [
         ("Progress", progress),
@@ -5134,10 +5576,31 @@ def coding_review(
         ("Support", register),
         ("Prior Coding", [["Source", "Vendor", "Account", "Use"]] + prior_rows),
         ("Files", inventory_rows),
+        ("Accounts", [["Allowed account"]] + [[a] for a in accounts]),
+        ("Allocations", allocations),
+        ("Change Log", log),
+        ("Requests", requests),
     ]:
         add_tab(parts, name, rows)
+    fingerprint = _review_digest(parts)
+    if resume_id:
+        require(
+            controls[1][1] == fingerprint, "Review sources differ. No decisions copied."
+        )
+    add_tab(
+        parts,
+        "Controls",
+        [
+            ["Review check", "Value"],
+            ["Source fingerprint", fingerprint],
+            ["Input fingerprint", batch_signature],
+            ["Previously embedded IDs", json.dumps(sorted(shown))],
+        ],
+    )
     names = tabs(parts)
-    _review_navigation(parts, names, main, register, exceptions, inventory_rows)
+    _review_navigation(
+        parts, names, main, register, exceptions, inventory_rows, previews
+    )
     # Fixed formulas. Do not inject user text into calculations.
     path = names["Progress"]
     with dom(parts, path) as doc:
@@ -5160,10 +5623,14 @@ def coding_review(
         not formulas
         and len(written) == len(main)
         and all(
-            a[0] == b[0] and a[4] == b[4] and b[15] == "Pending"
+            a[0] == b[0] and a[4] == b[4] and a[14:] == b[14:]
             for a, b in zip(main[1:], written[1:])
         ),
         "Coding worksheet verification failed.",
+    )
+    require(
+        len(raw) <= 12 * 1024**2,
+        "Use fewer previews to keep saved reviews under 12 MiB.",
     )
     result["notice"] = (
         "Review suggestions and original documents. Filename candidates do not verify contents. No entries posted."
@@ -5190,7 +5657,7 @@ class Tools:
             pass
         return json.dumps(
             dict(
-                version="9.0.0",
+                version="9.2.0",
                 spreadsheet_tools=True,
                 multi_sheet_edits=True,
                 max_sheets_per_call=MAX_SHEETS,
@@ -5242,7 +5709,13 @@ class Tools:
         try:
             keep = None
             if action == "coding":
-                keep = [params[k] for k in ("file_id", "prior_id", "support_id")]
+                keep = [
+                    params[k] for k in ("file_id", "prior_id", "support_id", "chart_id")
+                ]
+                keep.append(params["resume_id"])
+                if params["preview_ids"]:
+                    keep += select(params["preview_ids"], MAX_FILES)
+                params["fingerprints"] = {}
             elif action in (
                 "read",
                 "transactions",
@@ -5265,6 +5738,7 @@ class Tools:
                 [] if reuse is None else reuse,
                 discover=action == "list",
                 keep=keep,
+                fingerprints=params.get("fingerprints"),
                 table_only=action in ("read", "transactions", "coding")
                 or (action == "revise" and bool(params.get("sheet_edits_json"))),
             )
@@ -5603,6 +6077,13 @@ class Tools:
         support_tab: str = "",
         support_json: str = "",
         support_sign: str = "opposite",
+        chart_id: int = 0,
+        chart_tab: str = "",
+        chart_column: str = "Account",
+        date_tolerance: int = 0,
+        allocations_json: str = "[]",
+        preview_ids: list[int] = None,
+        resume_id: int = 0,
         name: str = "Coding Review",
         reuse_ids: list[str] = None,
         __metadata__: dict | None = None,
@@ -5610,7 +6091,7 @@ class Tools:
         __user__: dict | None = None,
         __request__=None,
     ) -> str:
-        """Build a new review XLSX from a transaction CSV/XLSX (Date, Amount, Name, Num). Call list_files first. Use prior_id and exact account_column only for confirmed prior coding. Optional support_id is a register with Date, Amount, Name, Num. Choose support_sign opposite for positive invoices vs negative expenses or same for signed records. Alternatively support_json is a JSON string of visually confirmed rows like [{"file_id":2,"vendor":"Elm","date":"2026-12-01","amount":"15.00","number":"001"}]. Never invent evidence from filenames. Report exclusions, unmatched support and exceptions. To resume use edit_excel on the returned copy, never silently regenerate or post."""
+        """Build a new review XLSX from a transaction CSV/XLSX (Date, Amount, Name, Num). Call list_files first. Use prior_id and exact account_column only for confirmed prior coding. Optional support_id is a register with Date, Amount, Name, Num. Choose support_sign opposite for positive invoices vs negative expenses or same for signed records. Alternatively support_json is a JSON string of visually confirmed rows like [{"file_id":2,"vendor":"Elm","date":"2026-12-01","amount":"15.00","number":"001"}]. chart_id selects a clean active account list. date_tolerance is 0–31 days. Only for explicit splits, allocations_json is a list of [transaction source row,support source row,positive amount] lines balancing both sides. Never invent evidence from filenames. Report exclusions, unmatched support and exceptions. Use edit_excel for decisions. Optional preview_ids embeds selected linked file IDs (60 pages maximum). To change previews while retaining decisions, repeat identical source options with resume_id set to the latest saved review position. Inspect Requests before handoff. Never silently regenerate or post."""
         return await self._run(
             "coding",
             __metadata__,
@@ -5629,6 +6110,13 @@ class Tools:
             support_tab=support_tab,
             support_json=support_json,
             support_sign=support_sign,
+            chart_id=chart_id,
+            chart_tab=chart_tab,
+            chart_column=chart_column,
+            date_tolerance=date_tolerance,
+            allocations_json=allocations_json,
+            preview_ids=preview_ids,
+            resume_id=resume_id,
             name=name,
         )
 
@@ -5647,7 +6135,7 @@ class Tools:
         __files__: list | None = None,
         __user__: dict | None = None,
     ) -> str:
-        """Use once for CSV/XLSX transactions with Date and Amount. Auto-detect headers in first 50 rows or specify header_row. Start with summary. Use exceptions, vendors or rows only as needed. For a saved V9 coding workbook use view="progress" to list pending decisions by worksheet row, even before Excel recalculates. Repeat with next_start as start. Optional columns selects detected keys like ["date","vendor","amount"]. US dates. Review excluded rows and possible duplicates. Never assume a match or post entries."""
+        """Use once for CSV/XLSX transactions with Date and Amount. Auto-detect headers in first 50 rows or specify header_row. Start with summary. Use exceptions, vendors or rows only as needed. Use view="validate" before handoff to check sources, decisions, notes and totals. For a saved V9.1+ coding workbook use view="progress" to list pending decisions by worksheet row, even before Excel recalculates. Repeat with next_start as start. Optional columns selects detected keys like ["date","vendor","amount"]. US dates. Review excluded rows and possible duplicates. Never assume a match or post entries."""
         return await self._run(
             "transactions",
             __metadata__,
