@@ -1,8 +1,8 @@
 # Document Toolkit
 
-Version 9.2.2 for Open WebUI.
+Version 9.2.3 for Open WebUI.
 
-V9.2.2 requires matching final and confirmed accounts and a note for flagged decisions. In Excel, enter the confirmed account in column R. An explicit Reviewed decision through the toolkit fills R automatically. Keep older reviews for comparison and start a new review from the originals. See the [upgrade instructions](../Install-V9.2.md#update-an-existing-v92-installation).
+V9.2.3 reserves the Reviewed decision for manual spreadsheet entry. Confirm the final account in R. Start flagged notes with an English letter or digit. Rebuild older coding reviews from the originals. See the [upgrade instructions](../Install-V9.2.md#update-an-existing-v92-installation).
 
 Use `create_coding_review` to compare a transaction export with an optional register and prior coding. The new XLSX separates suggested accounts from final decisions. Review unmatched records, follow internal source links and resume a saved copy with `review_transactions` using `view="progress"`. No entries are posted.
 

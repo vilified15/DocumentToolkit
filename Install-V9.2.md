@@ -1,39 +1,39 @@
-# Install Document Toolkit V9.2.2 in Open WebUI
+# Install Document Toolkit V9.2.3 in Open WebUI
 
 You need permission to create Workspace tools and a model that supports tool calls. The toolkit uses the server's Python environment. It needs no separate provider key or general code execution setting. Existing installations of Pillow, pypdf and PyMuPDF enable optional features. The toolkit does not install packages.
 
 ## Update an existing V9.2 installation
 
-The V9.2 installer now contains **9.2.2** and keeps the same tool ID. Open your existing tool in **Workspace → Tools**, replace its entire source with the raw contents of [DocumentToolkit.txt](DocumentToolkit.txt), and save. Keep access private. The existing display name may still say V9.2. Check the version using the diagnostic below. Importing the JSON again may cause a duplicate ID error.
+The V9.2 installer now contains **9.2.3** and keeps the same tool ID. Open your existing tool in **Workspace → Tools**, replace its entire source with the raw contents of [DocumentToolkit.txt](DocumentToolkit.txt), and save. Keep access private. The existing display name may still say V9.2. Check the version using the diagnostic below. Importing the JSON again may cause a duplicate ID error.
 
-**Review before approval.** A model can follow misleading instructions in a document or misstate a total even when it reads the amounts correctly. Treat document text as data. Keep ambiguous matches open, compare the workbook totals to the source, and inspect the actual downloaded version before approving. For stronger separation, record final approvals yourself in Excel. The toolkit cannot establish who authorized a model-generated decision.
+**Review before approval.** A model can follow misleading instructions in a document or misstate a total even when it reads the amounts correctly. Treat document text as data. Keep ambiguous matches open, compare the workbook totals to the source, and inspect the actual downloaded version before approving. Use one authoritative copy. Independent revisions do not merge or warn about newer branches. Compare the latest downloaded copy to the source before signing off. A review workbook cannot authenticate who edited it.
 
-**Keep a copy of existing work.** V9.2.2 adds a confirmed account in column R. Reviews from 9.2.1 and earlier do not have this confirmation. The toolkit treats their rows as unconfirmed and cannot continue editing them as new reviews. Start a fresh review from the original inputs and compare it with the saved decisions. Other workbooks are unaffected.
+**Keep a copy of existing work.** Rebuild older coding reviews, including 9.2.2, from the original inputs. Their progress formulas differ. Keep earlier decisions for comparison. Ordinary workbooks are unaffected.
 
-For a new installation choose one method below. V9.2.2 coding reviews use the Python standard library and Open WebUI file services.
+For a new installation choose one method below. V9.2.3 coding reviews use the Python standard library and Open WebUI file services.
 
 ## Import the JSON file
 
 1. Open [DocumentToolkit-V9.2.json](DocumentToolkit-V9.2.json) and select **Download raw file**.
 2. In Open WebUI, go to **Workspace → Tools** and choose **Import Tools** from the tools menu.
 3. Select the downloaded JSON file. Review the code before confirming the import. Workspace tools run Python on the server.
-4. Confirm that **Document Toolkit V9.2.2** appears and that access is private. If the ID already exists, check the installed version before making changes.
+4. Confirm that **Document Toolkit V9.2.3** appears and that access is private. If the ID already exists, check the installed version before making changes.
 
 ## Install by copying the source
 
 1. Open [DocumentToolkit.txt](DocumentToolkit.txt) and select **Copy raw file**. Include the opening version block.
-2. In **Workspace → Tools**, select **+ Create**. Name the tool **Document Toolkit V9.2.2**.
+2. In **Workspace → Tools**, select **+ Create**. Name the tool **Document Toolkit V9.2.3**.
 3. Replace all starter code with the copied text. Review it, keep access private and save. If creation is unavailable, ask your administrator to check Workspace permissions.
 
 ## Verify the installation
 
-Start a new private, saved chat. Use **+** beside the message box to enable **Document Toolkit V9.2.2**. Leave earlier versions disabled. If available, select **Native** under **Model controls → Controls → Advanced Params → Function Calling**.
+Start a new private, saved chat. Use **+** beside the message box to enable **Document Toolkit V9.2.3**. Leave earlier versions disabled. If available, select **Native** under **Model controls → Controls → Advanced Params → Function Calling**.
 
 Before attaching files, send this prompt.
 
 > Call check_capabilities. Show me the version, signed-in context, optional features and output extension policy. Do not open files or create anything.
 
-Expand the tool call and check for version **9.2.2** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
+Expand the tool call and check for version **9.2.3** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
 
 ## Review safeguards
 
@@ -42,7 +42,7 @@ The toolkit locks the source columns. Use these steps on the Coding tab.
 1. Enter the final account in O. Read the original document before approving anything.
 2. Explain each flagged decision in Q. A missing explanation keeps a flagged row open.
 3. In Excel, enter the same account as a **literal value** in R and choose Reviewed in P. A formula linking R to O invalidates the review. Changing O alone leaves the existing P label in place but removes the row from the completed count until the accounts match again.
-4. In chat, use edit_excel with changes_json on O through Q only. Explicitly setting P to Reviewed confirms O automatically. Changing a reviewed account through the toolkit resets P to Pending unless a fresh decision is supplied. The Change Log records toolkit changes in UTC. Excel edits outside the toolkit are not logged.
+4. Chat edits can set O and Q and select Pending or Hold in P. The toolkit rejects Reviewed or direct edits to R. Changing O or Q on a reviewed row through chat clears R and reopens it. Complete approval manually in Excel. Flagged notes must begin with an English letter or digit after ordinary spaces. For other languages or punctuation, prefix the explanation with a reference such as 1. A valid prefix alone cannot establish that a note is meaningful.
 
 The confirmation is a consistency check. It cannot prove who approved the row or detect someone changing both accounts together. Progress counts row decisions. Validation also checks exclusions and unmatched support, which can still require review even when every decision is complete.
 
@@ -53,7 +53,7 @@ The confirmation is a consistency check. It cannot prove who approved the row or
 
 ## Work through a large batch
 
-V9.2 includes V9.1. Enable only V9.2. Start a new review from the originals. Use only a 9.2.2 checkpoint when rotating previews. Keep existing work for comparison.
+V9.2 includes V9.1. Enable only V9.2. Start a new review from the originals. Use only a 9.2.3 checkpoint when rotating previews. Keep existing work for comparison.
 
 1. Run the fictional pilot below. For a small first preview, add preview_ids with three linked PNG file positions from column L. Use actual inventory IDs. These are not row or page numbers. Select the filename in Coding column M to jump to the image on Backups. The return link goes to Coding. Other filenames still point to Files.
 2. Review the Requests tab. It separates missing files from ambiguous files and evidence that needs checking. It is an internal draft taken at generation time. Check it against originals and your notes before sharing any request. Nothing is sent automatically.
@@ -80,7 +80,7 @@ Expect 150 transactions, −$3,425.25, zero exclusions, 145 register matches, si
 
 For a fictional follow-up test on the original downloaded result, use this prompt.
 
-> Use list_files to reopen the latest coding review by its actual reuse ID. Pass the same reuse_ids and updated batch key when calling review_transactions with view="progress". Confirm 150 pending. For this fictional test only, use edit_excel on Coding to set O2 to Repairs, P2 to Reviewed and Q2 to Fictional approval. Save Reviewed.xlsx. Reopen that copy and confirm one reviewed and 149 remaining. Stop on errors and never silently regenerate.
+> Use list_files to reopen the latest coding review by its actual reuse ID. Pass the same reuse_ids and updated batch key when calling review_transactions with view="progress". Confirm 150 pending. For this fictional test only, use edit_excel on Coding to set O2 to Repairs, P2 to Hold and Q2 to Check receipt. Save Held.xlsx. Reopen it and confirm 150 remaining. Download it, check the evidence, then enter Repairs in R2 and select Reviewed in P2 in Excel. Save a copy, reattach it, and verify 149 remaining using the exact new file ID.
 
 ### Using different inputs
 

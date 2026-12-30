@@ -1,7 +1,7 @@
 """
 title: Document Toolkit
 description: Build coding reviews and reconcile evidence. Summarize and review transaction exports, read CSV/XLSX, roll forward workbooks with formulas and refreshed backup, group images and PDFs, and generate reconciliation packets.
-version: 9.2.2
+version: 9.2.3
 """
 
 import asyncio
@@ -4867,7 +4867,7 @@ def _complete(row):
         and row[15] == "Reviewed"
         and row[14]
         and row[14] == row[17]
-        and (not row[13] or str(row[16]).strip())
+        and (not row[13] or re.match(r"[A-Za-z0-9]", str(row[16]).lstrip(" ")))
     )
 
 
@@ -4877,7 +4877,9 @@ def _progress_formulas(last, legacy=False):
             "B3": (
                 f'SUMPRODUCT((Coding!P2:P{last}="Reviewed")*(Coding!O2:O{last}<>"")*'
                 f"EXACT(Coding!O2:O{last},Coding!R2:R{last})*"
-                f'(((Coding!N2:N{last}="")+(LEN(TRIM(Coding!Q2:Q{last}))>0))>0))'
+                f'(((Coding!N2:N{last}="")+((LEN(TRIM(Coding!Q2:Q{last}))>0)*'
+                f'ISNUMBER(FIND(LEFT(TRIM(Coding!Q2:Q{last}),1),'
+                '"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"))))>0))'
             ),
             "B4": "B2-B3",
         }
@@ -4908,7 +4910,7 @@ def _decisions(parts):
             expected["B3"] = single
     require(
         formulas == expected,
-        "Progress formulas changed. Rebuild the review.",
+        "Older or changed progress formulas. Rebuild from originals in 9.2.3.",
     )
     allowed = {r[0] for r in _review_rows(parts, "Accounts")[1:]}
     for i, r in enumerate(rows[1:], 2):
@@ -4957,7 +4959,7 @@ def _record_review(parts, names, params, tab):
     before = _decisions(parts)
     require(
         len(before[0]) == 18,
-        "Older review. Keep it for comparison and create a fresh 9.2.2 review before approving.",
+        "Older review. Keep it for comparison and create a fresh 9.2.3 review before approving.",
     )
     changes = parse(params["changes_json"])
     require(
@@ -4971,23 +4973,27 @@ def _record_review(parts, names, params, tab):
         ),
         "Edit only text in Coding O:Q. Regenerate for changed sources.",
     )
+    require(
+        all(v in ("Pending", "Hold") for k, v in changes.items() if k.startswith("P")),
+        "Only a reviewer in Excel may set Reviewed and confirm the account in R.",
+    )
+    require(len(changes) <= 200, "Limit review edits to 200 cells.")
+    resets = {}
     for i, r in enumerate(before[1:], 2):
-        if (
-            r[15] == "Reviewed"
-            and changes.get(f"O{i}", r[14]) != r[14]
-            and f"P{i}" not in changes
-        ):
-            changes[f"P{i}"] = "Pending"
-    confirmations = {}
-    for i, r in enumerate(before[1:], 2):
-        if f"P{i}" in changes:
-            confirmations[f"R{i}"] = (
-                changes.get(f"O{i}", r[14]) if changes[f"P{i}"] == "Reviewed" else ""
-            )
-    # Keep generated confirmations separate from the 200 user input limit.
+        changed = (
+            changes.get(f"O{i}", r[14]) != r[14]
+            or changes.get(f"Q{i}", r[16]) != r[16]
+        )
+        if changed and r[15] == "Reviewed" and f"P{i}" not in changes:
+            resets[f"P{i}"] = "Pending"
+        if (changed or f"P{i}" in changes) and r[17]:
+            resets[f"R{i}"] = ""
     patch_cells(parts, names[tab], changes)
-    if confirmations:
-        patch_cells(parts, names[tab], confirmations)
+    if resets:
+        refs = list(resets)
+        for start in range(0, len(refs), 200):
+            patch_cells(parts, names[tab], {k: resets[k] for k in refs[start:start + 200]})
+        changes.update(resets)
     after = _decisions(parts)
     log = _review_rows(parts, "Change Log")
     entries = {}
@@ -4998,15 +5004,6 @@ def _record_review(parts, names, params, tab):
         if old != new:
             row = len(log) + 1
             log.append([stamp, ref, old, new])
-            entries.update({f"{c}{row}": v for c, v in zip("ABCD", log[-1])})
-    for ref in confirmations:
-        i, _ = coordinate(ref)
-        if (
-            before[i - 1][17] != after[i - 1][17]
-            and before[i - 1][14:16] == after[i - 1][14:16]
-        ):
-            row = len(log) + 1
-            log.append([stamp, ref, before[i - 1][17], after[i - 1][17]])
             entries.update({f"{c}{row}": v for c, v in zip("ABCD", log[-1])})
     require(entries, "No decision changed.")
     patch_cells(parts, names["Change Log"], entries, bulk=True)
@@ -5146,7 +5143,7 @@ def coding_progress(data, labels, file_id, start, limit, validate=False):
                     str(row[4]),
                     str(row[7])[:80],
                     (
-                        "Confirm account in 9.2.2"
+                        "Confirm account in 9.2.3"
                         if len(row) < 18
                         else "Reconfirm changed account"
                         if row[15] == "Reviewed" and row[14] != row[17]
@@ -5176,7 +5173,7 @@ def coding_progress(data, labels, file_id, start, limit, validate=False):
             ],
             pending=page,
             next_start=pending[len(page)][0] if len(page) < len(pending) else None,
-            notice="Reviewer-entered status only. Never mark a row Reviewed without explicit approval. Reconfirm changes with an explicit Reviewed decision. Older reviews require fresh confirmation.",
+            notice="Reviewer-entered status only. Only reviewers in Excel can set Reviewed and confirm the account in R. Older reviews require fresh confirmation.",
         ),
         default=str,
     )
@@ -5514,7 +5511,7 @@ def coding_review(
     progress = [
         ["Review control", "Value", "Meaning"],
         ["Rows", len(records), "All transactions start Pending."],
-        ["Reviewed", 0, "Select Reviewed and confirm O in R. Explain flags in Q."],
+        ["Reviewed", 0, "Select Reviewed and confirm O in R. Start flag notes in Q with A-Z, a-z or 0-9."],
         ["Remaining", len(records), "Rows less Reviewed"],
         [
             "Signed total",
@@ -5603,7 +5600,7 @@ def coding_review(
         prior_rows_saved = _decisions(prior)
         require(
             len(prior_rows_saved[0]) == 18,
-            "Use a 9.2.2 checkpoint. Keep older reviews for comparison.",
+            "Use a 9.2.3 checkpoint. Keep older reviews for comparison.",
         )
         controls = _review_rows(prior, "Controls")
         require(
@@ -5737,7 +5734,7 @@ class Tools:
             pass
         return json.dumps(
             dict(
-                version="9.2.2",
+                version="9.2.3",
                 spreadsheet_tools=True,
                 multi_sheet_edits=True,
                 max_sheets_per_call=MAX_SHEETS,
@@ -6325,7 +6322,7 @@ class Tools:
         __user__: dict | None = None,
         __request__=None,
     ) -> str:
-        """Edit a copy. For 9.2.2 Coding use changes_json on O:Q only. Set P to Reviewed only with explicit approval. This confirms O automatically. Explain flags in Q. Batch up to 20 visible tabs in one call. For formatting-sensitive or multi-tab edits use sheet_edits_json by itself, for example {"Review":{"values":{"B12":"Ready"}},"Detail":{"values":{"C2":151},"formulas":{"D2":"=C2*2"}}}. Inspect with read_table ranges_json first. Use exact visible tab names. All edits succeed together or no copy is saved. Prefer roll_forward for the vendor pilot. First list_files. Repeat its reuse_ids, batch_key and file position.
+        """Edit a copy. For 9.2.3 Coding use changes_json on O:Q only. P may be Pending or Hold only. Leave Reviewed and R to a human in Excel. Explain flags in Q. Batch up to 20 visible tabs in one call. For formatting-sensitive or multi-tab edits use sheet_edits_json by itself, for example {"Review":{"values":{"B12":"Ready"}},"Detail":{"values":{"C2":151},"formulas":{"D2":"=C2*2"}}}. Inspect with read_table ranges_json first. Use exact visible tab names. All edits succeed together or no copy is saved. Prefer roll_forward for the vendor pilot. First list_files. Repeat its reuse_ids, batch_key and file position.
         Use changes_json for literals only, e.g. {"B12":"Taylor"}. Use formulas_json for calculations, e.g. {"C6":"=SUM(C2:C5)","E6:E9":"=ABS(D{row})>=15"}. Check the returned counts and warnings. Copy the download link exactly.
         For backup_tab, replace ALL rows under matching headers from source_id or rows_json. Set amount_column for numeric CSV amounts. Use new_tab for a separate sheet or copy_to to duplicate a plain tab. Protected sheets allow unlocked inputs only. Options include styles_json {"B6":"C6"}, highlight_cells, rules_json [{"range":"C2:C6","op":"gt","value":100,"color":"amber"}], XLOOKUP, Invoices[Amount] and explicit array ranges like {"A19:A22":"=SORT(UNIQUE(Invoices[Vendor]))"}."""
         return await self._run(
