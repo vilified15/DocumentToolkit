@@ -1,7 +1,7 @@
 """
 title: Document Toolkit
 description: Build coding reviews and reconcile evidence. Summarize and review transaction exports, read CSV/XLSX, roll forward workbooks with formulas and refreshed backup, group images and PDFs, and generate reconciliation packets.
-version: 9.2.4
+version: 10.0.0
 """
 
 import asyncio
@@ -3610,45 +3610,85 @@ def array_metadata(parts):
 <cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>'''.encode()
 
 
-def tie_outs(raw, request):
+def tie_outs(raw, request, review=False, vendor=False):
     """Cross-check plain amounts without trusting cached Excel results."""
     from decimal import localcontext, Inexact
 
-    checks = parse(request)
-    require(isinstance(checks, list) and 1 <= len(checks) <= 20,
-            "Supply up to 20 pairs of sheet-qualified cells or vertical ranges.")
+    checks = parse(request) if request else []
+    require(
+        isinstance(checks, list) and (review or checks) and len(checks) <= 20,
+        "Supply up to 20 pairs of sheet-qualified cells or vertical ranges.",
+    )
     parts = unpack(raw)
     names = tabs(parts)
     sheets, memo, active = {}, {}, set()
+    spill_groups = {}
+    props = xmlroot(parts[WB]).find("{*}workbookPr")
+    later_epoch = props is not None and props.get("date1904") in ("true", "1")
     remaining = 100000
+    budget = 1200000 if review else 2000000
 
     def load(title):
         if title not in sheets:
             require(title in names and len(sheets) < 20, "Choose visible sheets only.")
-            cells, arrays = {}, set()
-            for cell in xmlroot(parts[names[title]]).findall("./{*}sheetData/{*}row/{*}c"):
+            cells, arrays, groups = {}, set(), {}
+            for cell in xmlroot(parts[names[title]]).findall(
+                "./{*}sheetData/{*}row/{*}c"
+            ):
                 ref = cell.get("r", "")
-                require(ref not in cells and len(cells) < 100000, "Invalid or oversized sheet.")
+                require(
+                    ref not in cells and len(cells) < 100000,
+                    "Invalid or oversized sheet.",
+                )
                 cells[ref] = cell
                 f = cell.find("{*}f")
                 if f is not None and f.get("t") in ("shared", "array", "dataTable"):
                     start, _, end = f.get("ref", ref).partition(":")
                     r, c = coordinate(start)
                     y, x = coordinate(end or start)
-                    require(r <= y and c <= x and len(arrays) + (y-r+1)*(x-c+1) <= 100000,
-                            "Invalid or oversized formula group.")
-                    arrays.update((i, j) for i in range(r, y+1) for j in range(c, x+1))
+                    require(
+                        r <= y
+                        and c <= x
+                        and len(arrays) + (y - r + 1) * (x - c + 1) <= 100000,
+                        "Invalid or oversized formula group.",
+                    )
+                    if (
+                        f.get("t") == "array"
+                        and start == ref
+                        and c == x
+                        and y - r < 1000
+                        and f.text
+                        and len(f.text) <= 1024
+                        and f.text.upper().startswith("SUMIF(")
+                    ):
+                        for i in range(r, y + 1):
+                            require((i, c) not in arrays, "Overlapping formula ranges.")
+                            groups[(title, start.rstrip("0123456789") + str(i))] = (
+                                f.text,
+                                i - r,
+                                y - r + 1,
+                            )
+                    arrays.update(
+                        (i, j) for i in range(r, y + 1) for j in range(c, x + 1)
+                    )
+            spill_groups.update(groups)
             sheets[title] = cells, arrays
         return sheets[title]
 
     def amount(v):
         n = Decimal(v)
-        require(n.is_finite() and abs(n.adjusted()) <= 20 and len(n.as_tuple().digits) <= 30,
-                "Invalid or oversized amount.")
+        require(
+            n.is_finite()
+            and abs(n.adjusted()) <= 20
+            and len(n.as_tuple().digits) <= 30,
+            "Invalid or oversized amount.",
+        )
         return n
 
     def read(title, ref):
-        nonlocal remaining
+        nonlocal remaining, budget
+        budget -= 1
+        require(budget >= 0, "Workbook calculation budget reached.")
         remaining -= 1
         require(remaining >= 0, "Reduce the tie-out to 100,000 cell visits.")
         cells, arrays = load(title)
@@ -3656,16 +3696,31 @@ def tie_outs(raw, request):
         if key in memo:
             return memo[key]
         require(key not in active and len(active) < 32, "Circular or deep dependency.")
+        if key in spill_groups:
+            active.add(key)
+            try:
+                text, offset, height = spill_groups[key]
+                require(text.endswith(")"), "Unsupported array expression.")
+                memo[key] = aggregate_formula(
+                    title, "SUMIF", text[6:-1], (offset, height)
+                )
+                return memo[key]
+            finally:
+                active.remove(key)
         require(coordinate(ref) not in arrays, "Array or shared result requires Excel.")
         cell = cells.get(ref)
         require(cell is not None, f"Missing input at {title}!{ref}.")
         f = cell.find("{*}f")
         if f is None:
-            require(cell.get("t", "n") == "n" and cell.findtext("{*}v"),
-                    f"Expected a literal number at {title}!{ref}.")
+            require(
+                cell.get("t", "n") == "n" and cell.findtext("{*}v"),
+                f"Expected a literal number at {title}!{ref}.",
+            )
             return amount(cell.findtext("{*}v"))
-        require(f.get("t", "normal") == "normal" and f.text and len(f.text) <= 1024,
-                "Unsupported formula type.")
+        require(
+            f.get("t", "normal") == "normal" and f.text and len(f.text) <= 1024,
+            "Unsupported formula type.",
+        )
         active.add(key)
         try:
             memo[key] = expression(title, f.text)
@@ -3673,22 +3728,32 @@ def tie_outs(raw, request):
         finally:
             active.remove(key)
 
+    def numeric(value):
+        require(isinstance(value, Decimal), "Expected a numeric cell.")
+        return value
+
     def span(title, address):
-        require(re.fullmatch(_REF + "(?::" + _REF + ")?", address), "Invalid tie-out reference.")
+        require(
+            re.fullmatch(_REF + "(?::" + _REF + ")?", address),
+            "Invalid tie-out reference.",
+        )
         start, _, end = address.upper().replace("$", "").partition(":")
         r, c = coordinate(start)
         y, x = coordinate(end or start)
         require(c == x and r <= y <= 10000, "Use one forward column per total.")
         col = start.rstrip("0123456789")
         if not end:
-            return read(title, start)
-        values = (item((title,col,r,y-r+1), i) for i in range(y-r+1))
-        present = [v for v in values if v is not None]
+            return numeric(read(title, start))
+        values = (item((title, col, r, y - r + 1), i) for i in range(y - r + 1))
+        present = [numeric(v) for v in values if v is not None]
         require(present, "Empty total range.")
         return sum(present, Decimal(0))
 
-    shared = ([text_value(x) for x in xmlroot(parts["xl/sharedStrings.xml"])]
-              if "xl/sharedStrings.xml" in parts else [])
+    shared = (
+        [text_value(x) for x in xmlroot(parts["xl/sharedStrings.xml"])]
+        if "xl/sharedStrings.xml" in parts
+        else []
+    )
 
     def address_of(title, token):
         require(token["cell"], "Use explicit A1 ranges.")
@@ -3700,20 +3765,28 @@ def tie_outs(raw, request):
         r, c = coordinate(start)
         y, x = coordinate(end)
         require(c == x and r <= y <= 10000, "Use equal-height vertical columns.")
-        return name, start.rstrip("0123456789"), r, y-r+1
+        return name, start.rstrip("0123456789"), r, y - r + 1
 
     def item(spec, index, text_ok=False):
-        nonlocal remaining
+        nonlocal remaining, budget
+        budget -= 1
+        require(budget >= 0, "Workbook calculation budget reached.")
         name, col, first, _ = spec
         ref = col + str(first + index)
         cells, arrays = load(name)
         cell = cells.get(ref)
+        if (name, ref) in spill_groups:
+            return read(name, ref)
         require(coordinate(ref) not in arrays, "Array or shared result requires Excel.")
         if cell is None or not len(cell):
             remaining -= 1
             require(remaining >= 0, "Reduce the tie-out size.")
             return None
-        if text_ok and cell.find("{*}f") is None and cell.get("t") in ("s","inlineStr"):
+        if (
+            text_ok
+            and cell.find("{*}f") is None
+            and cell.get("t") in ("s", "inlineStr")
+        ):
             remaining -= 1
             require(remaining >= 0, "Reduce the tie-out size.")
             if cell.get("t") == "inlineStr":
@@ -3721,11 +3794,11 @@ def tie_outs(raw, request):
             v = cell.findtext("{*}v", "")
             require(v.isdigit() and int(v) < len(shared), "Invalid shared string.")
             return shared[int(v)]
-        return read(name, ref)
+        return numeric(read(name, ref))
 
     def criterion(title, token):
         if token["string"]:
-            return token[0][1:-1].replace('""','"')
+            return token[0][1:-1].replace('""', '"')
         if token["num"]:
             return amount(token[0])
         spec = address_of(title, token)
@@ -3735,36 +3808,77 @@ def tie_outs(raw, request):
     def matches(value, wanted):
         require(wanted is not None and wanted != "", "Blank criterion requires Excel.")
         if value is None:
-            require(not isinstance(wanted, str) or not wanted.startswith("<>"),
-                    "Blank inputs with inequality require Excel.")
+            require(
+                not isinstance(wanted, str) or not wanted.startswith("<>"),
+                "Blank inputs with inequality require Excel.",
+            )
             return False
         if isinstance(wanted, str):
             test = re.fullmatch(r"(<=|>=|<>|=|<|>)?(-?[0-9]+(?:\.[0-9]+)?)", wanted)
             if test:
                 op, wanted = test[1] or "=", amount(test[2])
-                require(isinstance(value, Decimal), "Mixed numeric/text criteria require Excel.")
-                return {"=":value==wanted,"<>":value!=wanted,"<":value<wanted,
-                        ">":value>wanted,"<=":value<=wanted,">=":value>=wanted}[op]
-            require(wanted.isascii() and len(wanted) <= 255 and not re.search(r"^[<>=]|[*?~]", wanted)
-                    and isinstance(value,str) and value.isascii(),
-                    "Use plain text or numeric criteria without wildcards.")
+                require(
+                    isinstance(value, Decimal),
+                    "Mixed numeric/text criteria require Excel.",
+                )
+                return {
+                    "=": value == wanted,
+                    "<>": value != wanted,
+                    "<": value < wanted,
+                    ">": value > wanted,
+                    "<=": value <= wanted,
+                    ">=": value >= wanted,
+                }[op]
+            require(
+                wanted.isascii()
+                and len(wanted) <= 255
+                and not re.search(r"^[<>=]|[*?~]", wanted)
+                and isinstance(value, str)
+                and value.isascii(),
+                "Use plain text or numeric criteria without wildcards.",
+            )
             return value.lower() == wanted.lower()
-        require(isinstance(value, Decimal), "Mixed numeric/text criteria require Excel.")
+        require(
+            isinstance(value, Decimal), "Mixed numeric/text criteria require Excel."
+        )
         return value == wanted
 
-    def aggregate_formula(title, fn, body):
+    def aggregate_formula(title, fn, body, spill=None):
         args = []
         pos = 0
         while True:
             m = _TOKEN.match(body, pos)
-            require(m and (m["cell"] or m["string"] or m["num"]) and len(args)<64,
-                    "Use direct ranges and simple criteria.")
+            require(
+                m
+                and (m["cell"] or m["string"] or m["num"] or m["boolean"])
+                and len(args) < 64,
+                "Use direct ranges and simple criteria.",
+            )
             args.append(m)
             pos = m.end()
             if pos == len(body):
                 break
             require(body[pos] == ",", "Unsupported argument expression.")
             pos += 1
+        if fn in ("ISNUMBER", "ISBLANK", "COUNTA"):
+            require(len(args) == 1, "Use a direct cell or range.")
+            spec = address_of(title, args[0])
+            if fn == "COUNTA":
+                return Decimal(
+                    sum(item(spec, i, True) is not None for i in range(spec[3]))
+                )
+            require(spec[3] == 1, "Use a single cell.")
+            val = item(spec, 0, True)
+            return val is None if fn == "ISBLANK" else isinstance(val, Decimal)
+        if fn == "INDEX":
+            require(
+                len(args) == 2 and args[1]["num"] and args[1][0].isdigit(),
+                "Use INDEX(column, row number).",
+            )
+            col = address_of(title, args[0])
+            n = int(args[1][0])
+            require(1 <= n <= col[3], "Invalid INDEX position.")
+            return numeric(item(col, n - 1))
         if fn == "SUMPRODUCT":
             require(2 <= len(args) <= 8, "Use two to eight numeric columns.")
             cols = [address_of(title, m) for m in args]
@@ -3778,98 +3892,613 @@ def tie_outs(raw, request):
                     product *= value
                 total += product
             return total
-        if fn == "XLOOKUP":
-            require(len(args) == 3, "Only exact three-argument XLOOKUP is supported.")
+        if fn in ("MATCH", "XMATCH", "VLOOKUP", "XLOOKUP"):
+            require(len(args) >= 2, "Missing lookup arguments.")
             key = criterion(title, args[0])
-            keys, amounts = [address_of(title, a) for a in args[1:]]
-            require(keys[3] == amounts[3] and key is not None and key != "", "Invalid lookup ranges or key.")
+            require(key is not None and key != "", "Missing lookup key.")
+            if fn in ("MATCH", "VLOOKUP") and isinstance(key, str):
+                require(not re.search(r"[*?~]", key), "Wildcards require Excel.")
+            if fn == "VLOOKUP":
+                require(
+                    len(args) == 4
+                    and args[3][0].upper() in ("FALSE", "0")
+                    and args[1]["end"]
+                    and args[2]["num"]
+                    and args[2][0].isdigit(),
+                    "Use exact VLOOKUP with a fixed column.",
+                )
+                m = args[1]
+                source = m["sheet"] or title
+                if m["sheet"] and source.startswith("'"):
+                    source = source[1:-1].replace("''", "'")
+                r, c = coordinate(m["cell"].replace("$", "").upper())
+                y, x = coordinate(m["end"].replace("$", "").upper())
+                j = c + int(args[2][0]) - 1
+                require(
+                    1 <= c <= j <= x <= 26 and r <= y <= 10000,
+                    "Use a table within columns A:Z.",
+                )
+                keys = (source, chr(64 + c), r, y - r + 1)
+                amounts = (source, chr(64 + j), r, y - r + 1)
+            else:
+                keys = address_of(title, args[1])
+                if fn == "XLOOKUP":
+                    require(len(args) == 3, "Use exact three-argument XLOOKUP.")
+                    amounts = address_of(title, args[2])
+                    require(keys[3] == amounts[3], "Unequal lookup ranges.")
+                else:
+                    require(
+                        (fn == "XMATCH" and len(args) == 2)
+                        or (len(args) == 3 and args[2][0] == "0"),
+                        "Use exact match mode.",
+                    )
             for i in range(keys[3]):
                 val = item(keys, i, True)
-                if isinstance(key,str) and isinstance(val,str):
-                    require(key.isascii() and val.isascii(), "Non-ASCII lookup requires Excel.")
+                if isinstance(key, str) and isinstance(val, str):
+                    require(
+                        key.isascii() and val.isascii(),
+                        "Non-ASCII lookup requires Excel.",
+                    )
                     equal = key.lower() == val.lower()
                 else:
                     equal = key == val
                 if equal:
+                    if fn in ("MATCH", "XMATCH"):
+                        return Decimal(i + 1)
                     value = item(amounts, i)
                     require(value is not None, "Missing lookup result.")
                     return value
             raise ToolkitError("Lookup key not found.")
-        if fn == "SUMIF":
-            require(len(args) in (2,3), "Invalid SUMIF.")
-            source, tests = args[2] if len(args)==3 else args[0], args[:2]
+        if fn in ("COUNTIF", "COUNTIFS"):
+            require(
+                len(args) % 2 == 0 and (fn == "COUNTIFS" or len(args) == 2),
+                "Invalid count arguments.",
+            )
+            source, tests = args[0], args
+        elif fn == "SUMIF":
+            require(len(args) in (2, 3), "Invalid SUMIF.")
+            source, tests = args[2] if len(args) == 3 else args[0], args[:2]
         else:
-            require(len(args)>=3 and len(args)%2, "Invalid SUMIFS.")
+            require(len(args) >= 3 and len(args) % 2, "Invalid SUMIFS.")
             source, tests = args[0], args[1:]
         amounts = address_of(title, source)
-        filters = [(address_of(title, a), criterion(title,b)) for a,b in zip(tests[::2], tests[1::2])]
-        require(all(col[3] == amounts[3] for col,_ in filters), "Unequal column lengths.")
+        if spill:
+            criteria = address_of(title, tests[1])
+            require(criteria[3] == spill[1], "Spill height differs from criteria.")
+            filters = [(address_of(title, tests[0]), item(criteria, spill[0], True))]
+        else:
+            filters = [
+                (address_of(title, a), criterion(title, b))
+                for a, b in zip(tests[::2], tests[1::2])
+            ]
+        require(
+            all(col[3] == amounts[3] for col, _ in filters), "Unequal column lengths."
+        )
         total = Decimal(0)
         for i in range(amounts[3]):
-            if all(matches(item(col,i,True), key) for col,key in filters):
-                value = item(amounts,i)
+            if all(matches(item(col, i, True), key) for col, key in filters):
+                if fn.startswith("COUNT"):
+                    total += 1
+                    continue
+                value = item(amounts, i)
                 require(value is not None, "Missing amount on a matching row.")
                 total += value
         return total
 
     def expression(title, text):
-        # Small, fail-closed grammar. No eval, external links or cached values.
-        aggregate = re.fullmatch(r"(SUMIF|SUMIFS|SUMPRODUCT|(?:_xlfn\.)?XLOOKUP)\((.*)\)", text, re.I)
-        if aggregate:
-            return aggregate_formula(title, aggregate[1].upper().split(".")[-1], aggregate[2])
-        rounded = re.fullmatch(r"ROUND\(([^(),]+),([0-9])\)", text, re.I)
-        if rounded:
-            from decimal import ROUND_HALF_UP
-            value = expression(title, rounded[1])
-            with localcontext() as rounding:
-                rounding.traps[Inexact] = False
-                return value.quantize(Decimal(1).scaleb(-int(rounded[2])), rounding=ROUND_HALF_UP)
-        pos, total = 0, Decimal(0)
-        while True:
-            sign = 1
-            if text[pos:pos+1] in ("+", "-"):
-                sign = -1 if text[pos] == "-" else 1
+        # Parse only the arithmetic subset below. Never execute workbook code.
+        from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP
+
+        tokens = []
+        pos = 0
+        text = re.sub(r"(?i)^_xlfn\.(?=(?:XLOOKUP|XMATCH)\()", "", text)
+        while pos < len(text):
+            if text[pos] == " ":
                 pos += 1
-            summing = text[pos:pos+4].upper() == "SUM("
-            if summing:
-                pos += 4
+                continue
             m = _TOKEN.match(text, pos)
-            require(m and (m["num"] or (m["cell"] and (summing or not m["end"]))),
-                    "Unsupported expression. Use a direct supported aggregate or simple arithmetic.")
-            if m["num"]:
-                value = amount(m["num"])
-            else:
-                name = m["sheet"] or title
-                if m["sheet"] and name.startswith("'"):
-                    name = name[1:-1].replace("''", "'")
-                value = span(name, m["cell"] + (":" + m["end"] if m["end"] else ""))
+            require(m and len(tokens) < 256, "Unsupported or oversized expression.")
+            tokens.append(m)
             pos = m.end()
-            if summing:
-                require(text[pos:pos+1] == ")", "Unsupported SUM expression.")
-                pos += 1
-            total += sign * value
-            if pos == len(text):
-                return total
-            require(text[pos] in "+-", "Unsupported operator. Verify in Excel.")
+        index = 0
+
+        def peek():
+            return tokens[index][0] if index < len(tokens) else ""
+
+        def number(x):
+            require(isinstance(x, Decimal), "Expected a numeric result.")
+            return x
+
+        def consume(expected):
+            nonlocal index
+            require(peek() == expected, "Unexpected formula syntax.")
+            index += 1
+
+        def function(fn, depth):
+            nonlocal index
+            if fn in (
+                "INDEX",
+                "VLOOKUP",
+                "MATCH",
+                "XMATCH",
+                "COUNTA",
+                "ISBLANK",
+                "ISNUMBER",
+                "SUMIF",
+                "SUMIFS",
+                "COUNTIF",
+                "COUNTIFS",
+                "SUMPRODUCT",
+                "XLOOKUP",
+            ):
+                start = index
+                while peek() and peek() != ")":
+                    index += 1
+                require(index > start, "Missing arguments.")
+                body = "".join(m[0] for m in tokens[start:index])
+                consume(")")
+                return aggregate_formula(title, fn, body)
+            dates = ("DATE", "YEAR", "MONTH", "DAY", "EOMONTH")
+            require(
+                fn in dates
+                or fn
+                in (
+                    "SUM",
+                    "MIN",
+                    "MAX",
+                    "COUNT",
+                    "AVERAGE",
+                    "ABS",
+                    "ROUND",
+                    "ROUNDUP",
+                    "ROUNDDOWN",
+                    "IF",
+                    "AND",
+                    "OR",
+                    "NOT",
+                ),
+                f"Unsupported function {fn[:40]}.",
+            )
+            args = []
+            while True:
+                require(peek(), "Missing argument.")
+                m = tokens[index]
+                if m["end"] and fn in ("SUM", "MIN", "MAX", "COUNT", "AVERAGE"):
+                    source = m["sheet"] or title
+                    if m["sheet"] and source.startswith("'"):
+                        source = source[1:-1].replace("''", "'")
+                    r, c = coordinate(m["cell"].replace("$", "").upper())
+                    last, end = coordinate(m["end"].replace("$", "").upper())
+                    require(
+                        r <= last <= 10000
+                        and c <= end <= 100
+                        and (last - r + 1) * (end - c + 1) <= 100000,
+                        "Reduce aggregate range.",
+                    )
+                    for col in range(c, end + 1):
+                        letters = ""
+                        while col:
+                            col, k = divmod(col - 1, 26)
+                            letters = chr(65 + k) + letters
+                        spec = (source, letters, r, last - r + 1)
+                        for i in range(spec[3]):
+                            value = item(spec, i)
+                            if value is not None:
+                                args.append(number(value))
+                    index += 1
+                else:
+                    args.append(expr(depth + 1))
+                if peek() != ",":
+                    break
+                index += 1
+            consume(")")
+            require(args, "Empty range or function.")
+            if fn == "IF":
+                require(
+                    len(args) == 3 and type(args[0]) is bool,
+                    "Use IF with a comparison and two results.",
+                )
+                return args[1] if args[0] else args[2]
+            if fn in ("AND", "OR", "NOT"):
+                require(all(type(a) is bool for a in args), "Use logical comparisons.")
+                if fn == "NOT":
+                    require(len(args) == 1, "NOT needs one input.")
+                    return not args[0]
+                return all(args) if fn == "AND" else any(args)
+            args = [number(x) for x in args]
+            if fn in dates:
+                from datetime import date, timedelta
+                from calendar import monthrange
+
+                require(
+                    all(v == int(v) and abs(v) <= 3000000 for v in args),
+                    "Use whole date inputs.",
+                )
+                epoch = date(1904, 1, 1) if later_epoch else date(1899, 12, 30)
+                try:
+                    if fn == "DATE":
+                        require(
+                            len(args) == 3 and args[0] >= 1904,
+                            "Use full dates from 1904.",
+                        )
+                        return Decimal((date(*map(int, args)) - epoch).days)
+                    require(
+                        len(args) == (2 if fn == "EOMONTH" else 1)
+                        and args[0] >= (0 if later_epoch else 61),
+                        "Invalid date serial.",
+                    )
+                    day = epoch + timedelta(days=int(args[0]))
+                    if fn == "EOMONTH":
+                        y, m = divmod(day.year * 12 + day.month - 1 + int(args[1]), 12)
+                        end = date(y, m + 1, monthrange(y, m + 1)[1])
+                        require(
+                            end >= max(date(1900, 3, 1), epoch),
+                            "Unsupported early date.",
+                        )
+                        return Decimal((end - epoch).days)
+                    return Decimal(getattr(day, fn.lower()))
+                except (ValueError, OverflowError):
+                    raise ToolkitError("Date outside supported range.")
+            if fn.startswith("ROUND"):
+                require(
+                    len(args) == 2 and -12 <= args[1] <= 12 and args[1] == int(args[1]),
+                    "Use integer rounding precision from -12 to 12.",
+                )
+                mode = {
+                    "ROUND": ROUND_HALF_UP,
+                    "ROUNDUP": ROUND_UP,
+                    "ROUNDDOWN": ROUND_DOWN,
+                }[fn]
+                with localcontext() as rounding:
+                    rounding.traps[Inexact] = False
+                    return args[0].quantize(
+                        Decimal(1).scaleb(-int(args[1])), rounding=mode
+                    )
+            if fn == "ABS":
+                require(len(args) == 1, "ABS needs one input.")
+                return abs(args[0])
+            if fn == "COUNT":
+                return Decimal(len(args))
+            if fn == "MIN":
+                return min(args)
+            if fn == "MAX":
+                return max(args)
+            total = sum(args, Decimal(0))
+            return total / len(args) if fn == "AVERAGE" else total
+
+        precedence = {
+            "=": 1,
+            "<>": 1,
+            "<": 1,
+            ">": 1,
+            "<=": 1,
+            ">=": 1,
+            "+": 2,
+            "-": 2,
+            "*": 3,
+            "/": 3,
+        }
+
+        def expr(depth, minimum=1):
+            nonlocal index
+            require(depth <= 16 and peek(), "Expression too deep or incomplete.")
+            m = tokens[index]
+            index += 1
+            if m[0] in ("+", "-"):
+                value = number(expr(depth + 1, 4))
+                if m[0] == "-":
+                    value = -value
+            elif m[0] == "(":
+                value = expr(depth + 1)
+                consume(")")
+            elif m["func"]:
+                value = function(m["func"].upper(), depth)
+            elif m["cell"] and not m["end"]:
+                name, col, r, _ = address_of(title, m)
+                value = read(name, col + str(r))
+            elif m["num"]:
+                value = amount(m[0])
+            elif m["string"]:
+                value = m[0][1:-1].replace('""', '"')
+            elif m["boolean"]:
+                value = m[0].upper() == "TRUE"
+            else:
+                raise ToolkitError("Unsupported formula input.")
+            if peek() == "%":
+                index += 1
+                value = number(value) / 100
+            while precedence.get(peek(), 0) >= minimum:
+                op = peek()
+                index += 1
+                right = number(expr(depth + 1, precedence[op] + 1))
+                left = number(value)
+                if op == "+":
+                    value = left + right
+                elif op == "-":
+                    value = left - right
+                elif op == "*":
+                    value = left * right
+                elif op == "/":
+                    require(right != 0, "Division by zero.")
+                    value = left / right
+                else:
+                    value = {
+                        "=": left == right,
+                        "<>": left != right,
+                        "<": left < right,
+                        ">": left > right,
+                        "<=": left <= right,
+                        ">=": left >= right,
+                    }[op]
+            return value
+
+        result = expr(0)
+        require(index == len(tokens), "Unsupported formula syntax.")
+        return result
+
+    def vendor_checks():
+        if not {"Review", "Invoice Detail"} <= names.keys():
+            return []
+        _, _, rows, formulas = _read_tab(parts, names, "Review")
+        _, _, detail, computed = _read_tab(parts, names, "Invoice Detail")
+        if not (
+            len(rows) >= 10
+            and rows[4][:5] == ["Vendor", "Previous", "Current", "Change", "Status"]
+            and rows[9][0] == "Total"
+            and len(detail) > 1
+            and detail[0][:3] == ["Vendor", "Invoice", "Amount"]
+        ):
+            return []
+        total_pair = ["Review!C10", f"Invoice Detail!C2:C{len(detail)}"]
+        if total_pair not in checks and review:
+            checks.append(total_pair)
+        vendors = [r[0] for r in rows[5:9]]
+        grouped = []
+        try:
+            require(
+                not computed
+                and not any("A" + str(n) in formulas for n in range(6, 10))
+                and all(isinstance(v, str) and v.strip() for v in vendors)
+                and len({v.casefold() for v in vendors}) == 4,
+                "Use four distinct literal vendors and literal detail.",
+            )
+            control = dict.fromkeys(vendors, Decimal(0))
+            for n, row in enumerate(detail[1:], 2):
+                if all(x == "" for x in row):
+                    continue
+                require(
+                    row[0] in control and isinstance(row[2], Decimal),
+                    f"Unknown vendor or nonnumeric amount on detail row {n}.",
+                )
+                control[row[0]] += row[2]
+        except (ToolkitError, ArithmeticError) as exc:
+            return [
+                dict(
+                    inputs=["Review!C6:C9", "Invoice Detail by vendor"],
+                    status="unverified",
+                    reason=str(exc)[:160],
+                )
+            ]
+        for n, vendor in enumerate(vendors, 6):
+            pair = [f"Review!C{n}", "Invoice Detail for " + vendor[:120]]
+            try:
+                value = numeric(read("Review", f"C{n}"))
+                diff = value - control[vendor]
+                grouped.append(
+                    dict(
+                        inputs=pair,
+                        status="match" if not diff else "difference",
+                        left=str(value),
+                        right=str(control[vendor]),
+                        difference=str(diff),
+                    )
+                )
+            except (ToolkitError, ArithmeticError, RecursionError) as exc:
+                grouped.append(
+                    dict(inputs=pair, status="unverified", reason=str(exc)[:160])
+                )
+        return grouped
 
     results = []
     with localcontext() as ctx:
         ctx.prec = 64
         ctx.traps[Inexact] = True
+        remaining = 200000
+        grouped = vendor_checks() if review or vendor else []
         for pair in checks:
             remaining = 100000
-            require(isinstance(pair, list) and len(pair) == 2 and
-                    all(isinstance(a, str) and "!" in a and len(a) <= 80 for a in pair),
-                    'Use pairs such as [["Review!B6","Invoice Detail!C2:C5"]].')
+            require(
+                isinstance(pair, list)
+                and len(pair) == 2
+                and all(isinstance(a, str) and "!" in a and len(a) <= 80 for a in pair),
+                'Use pairs such as [["Review!B6","Invoice Detail!C2:C5"]].',
+            )
             try:
+
+                def canonical(a):
+                    sheet, ref = a.rsplit("!", 1)
+                    return sheet, ref.upper().replace("$", "")
+
+                require(
+                    canonical(pair[0]) != canonical(pair[1]),
+                    "Choose two different inputs.",
+                )
                 left, right = [span(*a.rsplit("!", 1)) for a in pair]
                 diff = left - right
-                result = dict(status="match" if diff == 0 else "difference",
-                              left=str(left), right=str(right), difference=str(diff))
-            except (ToolkitError, ArithmeticError) as exc:
+                result = dict(
+                    status="match" if diff == 0 else "difference",
+                    left=str(left),
+                    right=str(right),
+                    difference=str(diff),
+                )
+            except (ToolkitError, ArithmeticError, RecursionError) as exc:
                 result = dict(status="unverified", reason=str(exc)[:160])
             results.append(dict(inputs=pair, **result))
-    return json.dumps(dict(tie_outs=results, notice="Exact decimal totals, left minus right. Includes hidden rows. No Excel recalculation or cache use."))
+        results.extend(grouped)
+        if review:
+            remaining = 1000000
+            return workpaper_report(raw, parts, names, results, read)
+    return json.dumps(
+        dict(
+            tie_outs=results,
+            notice="Independent decimal totals, left minus right. Includes hidden rows. No Excel recalculation or cache use.",
+        )
+    )
+
+
+def formula_inputs(title, text):
+    """List direct A1 inputs, leaving references in quoted strings alone."""
+    inputs = []
+    text = re.sub(r"(?i)^_xlfn\.(?:_xlws\.)?", "", text)
+    pos = 0
+    while pos < len(text):
+        if text[pos] == " ":
+            pos += 1
+            continue
+        token = _TOKEN.match(text, pos)
+        if not token:
+            inputs.append("[remaining references unresolved]")
+            break
+        if token["cell"]:
+            source = token["sheet"]
+            if source and source.startswith("'"):
+                source = source[1:-1].replace("''", "'")
+            address = token["cell"] + (":" + token["end"] if token["end"] else "")
+            inputs.append((source or title) + "!" + address.replace("$", "").upper())
+        elif token["table"]:
+            inputs.append(token[0])
+        pos = token.end()
+    return ", ".join(dict.fromkeys(inputs))[:2048]
+
+
+def workpaper_report(raw, parts, names, results, read):
+    """Independent literal report. Never modify the source workbook."""
+    audit = json.loads(audit_book(raw))
+    checks = [
+        ["Left input", "Right input", "Left", "Right", "Difference", "Result", "Reason"]
+    ]
+    exceptions = [["Location", "Finding", "Review detail"]]
+    values = [
+        ["Sheet", "Cell", "Status", "Calculated value", "Direct inputs", "Formula"]
+    ]
+    counts = Counter()
+    for result in results:
+        pair = result["inputs"]
+        checks.append(
+            pair
+            + [
+                result.get(key, "")
+                for key in ("left", "right", "difference", "status", "reason")
+            ]
+        )
+        if result["status"] != "match":
+            exceptions.append(
+                [
+                    " vs ".join(pair),
+                    result["status"],
+                    result.get("reason", result.get("difference", "")),
+                ]
+            )
+    for sheet, ref, issue in audit["findings"]:
+        exceptions.append([sheet + "!" + ref, "Structure", issue])
+    omitted = sum(audit["counts"].values()) - len(audit["findings"])
+    if omitted:
+        exceptions.append(["Workbook", "More structural findings", str(omitted)])
+    for title, path in names.items():
+        for cell in xmlroot(parts[path]).findall("./{*}sheetData/{*}row/{*}c"):
+            f = cell.find("{*}f")
+            if f is None:
+                continue
+            if len(values) > 5000:
+                counts["omitted"] += 1
+                continue
+            ref = cell.get("r", "")
+            formula = (f.text or "(shared)")[:1024]
+            status, shown = "Calculated", ""
+            try:
+                value = read(title, ref)
+                shown = str(value)[:1024]
+                if f.get("t") == "array" and ":" in f.get("ref", ""):
+                    end = coordinate(f.get("ref").split(":")[1])[0]
+                    col = ref.rstrip("0123456789")
+                    shown = ", ".join(
+                        str(read(title, col + str(i)))
+                        for i in range(coordinate(ref)[0], end + 1)
+                    )
+                    require(len(shown) <= 2048, "Long array output. Check in Excel.")
+                if isinstance(value, str) and value.strip().casefold() in (
+                    "review",
+                    "check detail",
+                    "check",
+                    "mismatch",
+                    "hold",
+                    "error",
+                ):
+                    status = "Review flag"
+                    exceptions.append([title + "!" + ref, status, shown])
+            except (ToolkitError, ArithmeticError, RecursionError) as exc:
+                status, shown = "Unverified", ""
+                exceptions.append([title + "!" + ref, status, str(exc)[:200]])
+            counts[status] += 1
+            values.append(
+                [
+                    title,
+                    ref,
+                    status,
+                    shown,
+                    formula_inputs(title, formula),
+                    "=" + formula,
+                ]
+            )
+    if counts["omitted"]:
+        exceptions.append(
+            ["Workbook", "Formula limit", str(counts["omitted"]) + " beyond 5,000"]
+        )
+    if not results:
+        exceptions.append(
+            [
+                "Workbook",
+                "No tie-out specified",
+                "Supply independent source and control references.",
+            ]
+        )
+    issues = len(exceptions) - 1
+    summary = dict(
+        status="Needs review" if issues else "No exceptions in selected checks",
+        formula_counts=dict(counts),
+        exceptions=issues,
+        tie_outs=results,
+        source_digest=digest(raw),
+        visible_sheets=len(names),
+    )
+    overview = [
+        ["Review snapshot", "Result"],
+        ["Status", summary["status"]],
+        ["Source SHA-256", summary["source_digest"]],
+        ["Visible sheets", len(names)],
+        ["Tie-outs", len(results)],
+        ["Calculated", counts["Calculated"] + counts["Review flag"]],
+        ["Unverified", counts["Unverified"]],
+        ["Not scanned", counts["omitted"]],
+        ["Exception rows", issues],
+        [
+            "Scope",
+            "Visible sheets only. Hidden rows included. First 80 structural findings.",
+        ],
+        [
+            "Method",
+            "Independent decimal checks. Formula results are text snapshots. No cached inputs.",
+        ],
+        [
+            "Next step",
+            "Check Exceptions and Tie-outs. Re-run on every revision before approval.",
+        ],
+    ]
+    output = reviewed_book(
+        make_book(overview),
+        {"Exceptions": exceptions, "Tie-outs": checks, "Calculations": values},
+    )
+    return output, summary
 
 
 def audit_book(raw):
@@ -4323,13 +4952,15 @@ def spreadsheet(action, data, labels, p):
     tab = p.get("tab", "")
     if action == "pivot":
         return pivot_book(data, labels, **p)
-    if action == "audit":
+    if action in ("audit", "report"):
         require(
             type(fid) is int
             and 1 <= fid <= len(data)
             and labels[fid - 1].startswith("XLSX "),
             "Select XLSX.",
         )
+        if action == "report":
+            return tie_outs(data[fid-1],p.get("tie_outs_json",""),review=True)
         if p.get("tie_outs_json"):
             return tie_outs(data[fid - 1], p["tie_outs_json"])
         return audit_book(data[fid - 1])
@@ -4881,8 +5512,20 @@ def vendor_close(data, labels, period, threshold, reviewer):
         review, existing, old, expected, totals, limit, period, reviewer, wanted
     )
     raw = reviewed_book(raw, reports)
+    controls = [
+        ["Review!C10", f"Invoice Detail!C2:C{len(expected)}"],
+        ["Review!C6:C9", "Review!C10"],
+    ]
+    checks = json.loads(tie_outs(raw, json.dumps(controls), vendor=True))["tie_outs"]
+    verified = (
+        len(checks) == 6
+        and all(item["status"] == "match" for item in checks)
+        and Decimal(checks[0]["left"]) == total
+    )
     summary.update(
-        status=reports["Exceptions"][1][0],
+        tie_outs=checks,
+        totals_verified=verified,
+        status=reports["Exceptions"][1][0] if verified else "Check totals",
         changes_logged=len(reports["Change Log"]) - 1,
         verified="Ledger rows, period, reviewer and formula definitions checked. Recalculate in Excel.",
         period=period,
@@ -6044,8 +6687,9 @@ class Tools:
             pass
         return json.dumps(
             dict(
-                version="9.2.4",
+                version="10.0.0",
                 spreadsheet_tools=True,
+                calculation_report=True,
                 multi_sheet_edits=True,
                 max_sheets_per_call=MAX_SHEETS,
                 transaction_review=True,
@@ -6076,7 +6720,7 @@ class Tools:
         __user__: dict | None = None,
         __request__=None,
     ) -> str:
-        """Build or revise the four-vendor Review workpaper from one original XLSX and one CSV. First list_files without reuse_ids. Example period December 2026, threshold 15, reviewer Taylor. Rebuilds from originals on every call. Replaces Invoice Detail, writes SUMIF, change, status and tie formulas, preserves Previous. Repeat all settings for a revision. Copy download Markdown verbatim."""
+        """Build or revise the four-vendor Review workpaper from one original XLSX and one CSV. First list_files without reuse_ids. Example period December 2026, threshold 15, reviewer Taylor. Rebuilds from originals on every call. Replaces Invoice Detail, writes SUMIF, change, status and tie formulas, preserves Previous. Repeat all settings for a revision. Report totals_verified and all discrepancies. Copy download Markdown verbatim."""
         return await self._run(
             "close",
             __metadata__,
@@ -6107,6 +6751,7 @@ class Tools:
                 "read",
                 "transactions",
                 "audit",
+                "report",
                 "pivot",
                 "compare",
                 "revise",
@@ -6168,14 +6813,22 @@ class Tools:
                 "summary",
                 "pivot",
                 "audit",
+                "report",
             ):
                 filename = params.pop("name", "Workbook")
+                post_checks = params.pop("tie_outs_json", "") if action == "revise" else ""
                 result = await asyncio.to_thread(
                     spreadsheet, action, data, labels, params
                 )
                 if action in ("read", "audit"):
                     return result
                 raw, summary = result
+                if post_checks:
+                    verified = json.loads(await asyncio.to_thread(tie_outs, raw, post_checks))
+                    summary["tie_outs"] = verified["tie_outs"]
+                    summary["totals_verified"] = all(
+                        row["status"]=="match" for row in verified["tie_outs"]
+                    )
                 name = safe_name(filename, ".xlsx")
             elif action == "index":
                 require(
@@ -6627,6 +7280,7 @@ class Tools:
         name: str = "Revised",
         reuse_ids: list[str] = None,
         sheet_edits_json: str = "",
+        tie_outs_json: str = "",
         __metadata__: dict | None = None,
         __files__: list | None = None,
         __user__: dict | None = None,
@@ -6634,7 +7288,7 @@ class Tools:
     ) -> str:
         """Edit a copy. For 9.2.3+ Coding use changes_json on O:Q only. P may be Pending or Hold only. Leave Reviewed and R to a human in Excel. Explain flags in Q. Batch up to 20 visible tabs in one call. For formatting-sensitive or multi-tab edits use sheet_edits_json by itself, for example {"Review":{"values":{"B12":"Ready"}},"Detail":{"values":{"C2":151},"formulas":{"D2":"=C2*2"}}}. Inspect with read_table ranges_json first. Use exact visible tab names. All edits succeed together or no copy is saved. Prefer roll_forward for the vendor pilot. First list_files. Repeat its reuse_ids, batch_key and file position.
         Use changes_json for literals only, e.g. {"B12":"Taylor"}. Use formulas_json for calculations, e.g. {"C6":"=SUM(C2:C5)","E6:E9":"=ABS(D{row})>=15"}. Check the returned counts and warnings. Copy the download link exactly.
-        For backup_tab, replace ALL rows under matching headers from source_id or rows_json. Set amount_column for numeric CSV amounts. Use new_tab for a separate sheet or copy_to to duplicate a plain tab. Protected sheets allow unlocked inputs only. Options include styles_json {"B6":"C6"}, highlight_cells, rules_json [{"range":"C2:C6","op":"gt","value":100,"color":"amber"}], XLOOKUP, Invoices[Amount] and explicit array ranges like {"A19:A22":"=SORT(UNIQUE(Invoices[Vendor]))"}. For an existing single-column array inspect its anchor via read_table ranges_json and replace its entire exact range. For dynamic SUMIF with range criteria use {"F2:F4":{"spill":"=SUMIF(A2:A9,E2:E4,B2:B9)"}}. For legacy arrays use {"D2:D5":{"array":"=B2:B5*C2:C5"}}. Reopen saved output with review_workpaper tie_outs_json to calculate supported totals."""
+        For backup_tab, replace ALL rows under matching headers from source_id or rows_json. Set amount_column for numeric CSV amounts. Use new_tab for a separate sheet or copy_to to duplicate a plain tab. Protected sheets allow unlocked inputs only. Options include styles_json {"B6":"C6"}, highlight_cells, rules_json [{"range":"C2:C6","op":"gt","value":100,"color":"amber"}], XLOOKUP, Invoices[Amount] and explicit array ranges like {"A19:A22":"=SORT(UNIQUE(Invoices[Vendor]))"}. For an existing single-column array inspect its anchor via read_table ranges_json and replace its entire exact range. For dynamic SUMIF with range criteria use {"F2:F4":{"spill":"=SUMIF(A2:A9,E2:E4,B2:B9)"}}. For legacy arrays use {"D2:D5":{"array":"=B2:B5*C2:C5"}}. Use tie_outs_json pairs such as [["Index!B10","Detail!B2:B9"]] to check the edited copy immediately. For final review reopen it with review_workpaper and set report_name."""
         return await self._run(
             "revise",
             __metadata__,
@@ -6647,6 +7301,7 @@ class Tools:
             tab=tab,
             changes_json=changes_json,
             sheet_edits_json=sheet_edits_json,
+            tie_outs_json=tie_outs_json,
             copy_to=copy_to,
             rules_json=rules_json,
             formulas_json=formulas_json,
@@ -6733,14 +7388,15 @@ class Tools:
         file_id: int,
         reuse_ids: list[str] = None,
         tie_outs_json: str = "",
+        report_name: str = "",
         __metadata__: dict | None = None,
         __files__: list | None = None,
         __user__: dict | None = None,
         __request__=None,
     ) -> str:
-        """Call list_files first. Check visible XLSX sheets for #REF!, cached errors, possible missing or inconsistent formulas. By default heuristic only. To calculate tie-outs after an edit, reopen the exact saved copy and pass tie_outs_json as pairs like [["Review!B6","Invoice Detail!C2:C5"]]. Calculates numeric cells, SUM, simple SUMIF/SUMIFS, SUMPRODUCT, exact numeric-result XLOOKUP, ROUND and +/- independently. Use direct vertical A1 ranges. No Excel engine. Report unverified results explicitly."""
+        """Call list_files first. Check visible XLSX sheets for #REF!, cached errors, possible missing or inconsistent formulas. By default heuristic only. For final review set report_name to a filename to download a separate XLSX with exceptions, calculations, direct references and tie-outs. Supply independent control pairs. The standard vendor template also checks its detail total automatically. To calculate tie-outs after an edit, reopen the exact saved copy and pass tie_outs_json as pairs like [["Review!B6","Invoice Detail!C2:C5"]]. Calculates numeric cells, SUM, simple SUMIF/SUMIFS, SUMPRODUCT, exact numeric-result XLOOKUP, ROUND and +/- independently. Use direct vertical A1 ranges. No Excel engine. Report unverified results explicitly."""
         return await self._run(
-            "audit",
+            "report" if report_name else "audit",
             __metadata__,
             __files__,
             __user__,
@@ -6749,6 +7405,7 @@ class Tools:
             reuse=reuse_ids,
             file_id=file_id,
             tie_outs_json=tie_outs_json,
+            name=report_name or "Review",
         )
 
     async def create_pivot(
