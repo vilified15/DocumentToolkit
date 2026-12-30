@@ -1,6 +1,8 @@
 # Document Toolkit
 
-Version 10.1.0 for Open WebUI.
+Version 10.1.1 for Open WebUI.
+
+This patch preserves supported Excel printer settings and warns about ambiguous dates. When appending rows, check the updated totals, filters and conditional formatting before using the workbook.
 
 [Format cells or remove obsolete tabs](../Install-V10.1.md#formatting-and-obsolete-tabs) on a copy. Inspect styles, gridlines and stored widths after editing.
 

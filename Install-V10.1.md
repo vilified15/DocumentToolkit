@@ -4,7 +4,7 @@ You need permission to create Workspace tools and a model that supports tool cal
 
 ## First review in V10.1
 
-Import **DocumentToolkit-V10.1.json** in Workspace → Tools and keep it private. The JSON uses a new ID, `document_toolkit_v10_1`, so the earlier tool can stay installed for comparison. Enable only V10.1 in a new private saved chat. To update in place instead, back up your old tool and replace its full source with DocumentToolkit.txt. Use one installation method. Confirm that check_capabilities reports 10.1.0 and calculation_report true.
+Import **DocumentToolkit-V10.1.json** in Workspace → Tools and keep it private. V10.1.1 keeps the V10.1 tool ID, `document_toolkit_v10_1`. Back up an existing V10.1 installation before updating. Enable only V10.1 in a new private saved chat. To update in place instead, back up your old tool and replace its full source with DocumentToolkit.txt. Use one installation method. Confirm that check_capabilities reports 10.1.1 and calculation_report true.
 
 For a fictional test, attach **December example.xlsx** alone and send this prompt.
 
@@ -114,7 +114,7 @@ Before attaching files, send this prompt.
 
 > Call check_capabilities. Show me the version, signed-in context, optional features and output extension policy. Do not open files or create anything.
 
-Expand the tool call and check for version **10.1.0** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
+Expand the tool call and check for version **10.1.1** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
 
 ## Review safeguards
 
