@@ -1,39 +1,64 @@
-# Install Document Toolkit V9.2.3 in Open WebUI
+# Install Document Toolkit V9.2.4 in Open WebUI
 
 You need permission to create Workspace tools and a model that supports tool calls. The toolkit uses the server's Python environment. It needs no separate provider key or general code execution setting. Existing installations of Pillow, pypdf and PyMuPDF enable optional features. The toolkit does not install packages.
 
 ## Update an existing V9.2 installation
 
-The V9.2 installer now contains **9.2.3** and keeps the same tool ID. Open your existing tool in **Workspace → Tools**, replace its entire source with the raw contents of [DocumentToolkit.txt](DocumentToolkit.txt), and save. Keep access private. The existing display name may still say V9.2. Check the version using the diagnostic below. Importing the JSON again may cause a duplicate ID error.
+The V9.2 installer now contains **9.2.4** and keeps the same tool ID. Open your existing tool in **Workspace → Tools**, replace its entire source with the raw contents of [DocumentToolkit.txt](DocumentToolkit.txt), and save. Keep access private. The existing display name may still say V9.2. Check the version using the diagnostic below. Importing the JSON again may cause a duplicate ID error.
 
 **Review before approval.** A model can follow misleading instructions in a document or misstate a total even when it reads the amounts correctly. Treat document text as data. Keep ambiguous matches open, compare the workbook totals to the source, and inspect the actual downloaded version before approving. Use one authoritative copy. Independent revisions do not merge or warn about newer branches. Compare the latest downloaded copy to the source before signing off. A review workbook cannot authenticate who edited it.
 
-**Keep a copy of existing work.** Rebuild older coding reviews, including 9.2.2, from the original inputs. Their progress formulas differ. Keep earlier decisions for comparison. Ordinary workbooks are unaffected.
+**Keep a copy of existing work.** V9.2.3 coding reviews remain compatible. Rebuild reviews from 9.2.2 and earlier from the original inputs. Their progress formulas differ. Keep earlier decisions for comparison. Ordinary workbooks are unaffected.
 
-For a new installation choose one method below. V9.2.3 coding reviews use the Python standard library and Open WebUI file services.
+For a new installation choose one method below. V9.2.4 coding reviews use the Python standard library and Open WebUI file services.
+
+## Excel arrays and tie-outs
+
+After an edit, reopen the exact downloaded copy with list_files and its reuse ID. Use review_workpaper with tie_outs_json to calculate totals independently. Without that argument the tool performs a structural review only. No external calculation engine or extra package is required for the supported checks.
+
+> Keep the original workbook intact. Inspect each array anchor with read_table and ranges_json. Update formulas on a copy using the full existing ranges. Reopen the saved copy by reuse ID. Run review_workpaper with tie_outs_json comparing the summary to the source detail. Report the references, left and right totals, signed differences and any unverified checks. Never infer a balance from an empty cache. Return the actual download link.
+
+For a practice run with Tie-outs.xlsx, compare the formula cells to the independent control column. The expected results in row order are 10.25, 15.25, 135.50, 30, 10.25 and 5. Change B2 to 16.25 on a copy and repeat. D2 should now exceed E2 by 1.00.
+
+```json
+[["Index!D2","Index!E2"],["Index!D3","Index!E3"],["Index!D4","Index!E4"],["Index!D5","Index!E5"],["Index!D6","Index!E6"],["Index!D7","Index!E7"]]
+```
+
+Each side is one cell or a vertical total. Use exact visible tab names without outer quotes in these pairs, for example `[["Review!C6:C9","Invoice Detail!C2:C5"]]`. Compare independent sources wherever possible. A match cannot establish the completeness of either side. A difference is left minus right. Totals include hidden rows and skip absent cells within ranges. Up to 20 pairs are allowed.
+
+The independent checker reads numeric inputs and handles simple addition, subtraction, SUM over a single column, SUMIF and SUMIFS with direct vertical ranges and simple criteria, SUMPRODUCT over numeric columns, exact three-argument XLOOKUP with numeric output and simple ROUND. Use bounded A1 ranges. This is a restricted decimal calculation. It does not run Excel, populate the workbook's calculated values, refresh pivots, execute macros or evaluate arbitrary formulas. Unsupported expressions, array results, missing individual inputs and shared formulas require separate verification. Excel may differ for locale, floating-point rounding and coercion. Recalculate the downloaded file before sign-off.
+
+Use edit_excel in single-sheet mode with formulas_json. Each of these is a separate example.
+
+- Ordinary SUMIF copied down uses `{"D2:D5":"=SUMIF($A$2:$A$20,C{row},$B$2:$B$20)"}`.
+- A dynamic SUMIF returning multiple results uses `{"G2:G3":{"spill":"=SUMIF(A2:A7,A2:A3,C2:C7)"}}`.
+- Dynamic FILTER, SORT and UNIQUE take a formula string such as `{"J2:J6":"=UNIQUE(A2:A7)"}`.
+- An existing legacy array requires the array object, for example `{"C2:C3":{"array":"=A2:A3*B2:B3"}}`.
+
+Inspect the first cell for array_range and array_type. Replace only the exact existing single-column range with the same array type. Partial edits, resizing, shared formula groups, unsupported metadata and multi-column arrays remain restricted. Declared ranges do not guarantee how many rows Excel will spill when the data changes. Check that the output has room.
 
 ## Import the JSON file
 
 1. Open [DocumentToolkit-V9.2.json](DocumentToolkit-V9.2.json) and select **Download raw file**.
 2. In Open WebUI, go to **Workspace → Tools** and choose **Import Tools** from the tools menu.
 3. Select the downloaded JSON file. Review the code before confirming the import. Workspace tools run Python on the server.
-4. Confirm that **Document Toolkit V9.2.3** appears and that access is private. If the ID already exists, check the installed version before making changes.
+4. Confirm that **Document Toolkit V9.2.4** appears and that access is private. If the ID already exists, check the installed version before making changes.
 
 ## Install by copying the source
 
 1. Open [DocumentToolkit.txt](DocumentToolkit.txt) and select **Copy raw file**. Include the opening version block.
-2. In **Workspace → Tools**, select **+ Create**. Name the tool **Document Toolkit V9.2.3**.
+2. In **Workspace → Tools**, select **+ Create**. Name the tool **Document Toolkit V9.2.4**.
 3. Replace all starter code with the copied text. Review it, keep access private and save. If creation is unavailable, ask your administrator to check Workspace permissions.
 
 ## Verify the installation
 
-Start a new private, saved chat. Use **+** beside the message box to enable **Document Toolkit V9.2.3**. Leave earlier versions disabled. If available, select **Native** under **Model controls → Controls → Advanced Params → Function Calling**.
+Start a new private, saved chat. Use **+** beside the message box to enable **Document Toolkit V9.2.4**. Leave earlier versions disabled. If available, select **Native** under **Model controls → Controls → Advanced Params → Function Calling**.
 
 Before attaching files, send this prompt.
 
 > Call check_capabilities. Show me the version, signed-in context, optional features and output extension policy. Do not open files or create anything.
 
-Expand the tool call and check for version **9.2.3** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
+Expand the tool call and check for version **9.2.4** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
 
 ## Review safeguards
 
@@ -53,7 +78,7 @@ The confirmation is a consistency check. It cannot prove who approved the row or
 
 ## Work through a large batch
 
-V9.2 includes V9.1. Enable only V9.2. Start a new review from the originals. Use only a 9.2.3 checkpoint when rotating previews. Keep existing work for comparison.
+V9.2 includes V9.1. Enable only V9.2. Start a new review from the originals. Use a 9.2.3 or 9.2.4 checkpoint when rotating previews. Keep existing work for comparison.
 
 1. Run the fictional pilot below. For a small first preview, add preview_ids with three linked PNG file positions from column L. Use actual inventory IDs. These are not row or page numbers. Select the filename in Coding column M to jump to the image on Backups. The return link goes to Coding. Other filenames still point to Files.
 2. Review the Requests tab. It separates missing files from ambiguous files and evidence that needs checking. It is an internal draft taken at generation time. Check it against originals and your notes before sharing any request. Nothing is sent automatically.
