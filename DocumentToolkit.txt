@@ -1,7 +1,7 @@
 """
 title: Document Toolkit
 description: Build coding reviews and reconcile evidence. Summarize and review transaction exports, read CSV/XLSX, roll forward workbooks with formulas and refreshed backup, group images and PDFs, and generate reconciliation packets.
-version: 9.2.0
+version: 9.2.1
 """
 
 import asyncio
@@ -4735,6 +4735,7 @@ def _coding_links(records, support, opposite, days=0):
         if k:
             buckets.setdefault(k, []).append(j)
     by_ref = {_normalized(v.get("number", "")): (v, issues) for _, v, issues in support}
+    candidate_counts = Counter()
     choices = {}
     for i, (_, v, issues) in enumerate(records):
         ref = _normalized(v.get("number", ""))
@@ -4778,15 +4779,16 @@ def _coding_links(records, support, opposite, days=0):
             or not support[j][1].get("number")
             or ref == _normalized(support[j][1]["number"])
         ]
+        # A row with multiple candidates still competes for each of them.
+        candidate_counts.update(filtered)
         if possible and not filtered:
             issues.append("reference mismatch")
         elif len(filtered) > 1:
             issues.append("ambiguous support")
         elif filtered:
             choices[i] = filtered[0]
-    counts = Counter(choices.values())
     for i, j in list(choices.items()):
-        if counts[j] != 1:
+        if candidate_counts[j] != 1:
             records[i][2].append("shared support candidate")
             del choices[i]
     return choices
@@ -4850,6 +4852,13 @@ def _review_digest(parts):
     )
 
 
+def _progress_formulas(last):
+    return {
+        "B3": f'COUNTIFS(Coding!P2:P{last},"Reviewed",Coding!O2:O{last},"<>")',
+        "B4": "B2-B3",
+    }
+
+
 def _decisions(parts):
     controls = _review_rows(parts, "Controls")
     require(
@@ -4858,8 +4867,18 @@ def _decisions(parts):
     )
     rows = _review_rows(parts, "Coding")
     require(rows[0] == list(CODING_HEADERS) and len(rows) > 1, "Invalid review layout.")
+    _, _, _, formulas = _read_tab(parts, tabs(parts), "Progress")
+    require(
+        formulas == _progress_formulas(len(rows)),
+        "Progress formulas changed. Rebuild the review.",
+    )
     allowed = {r[0] for r in _review_rows(parts, "Accounts")[1:]}
     for i, r in enumerate(rows[1:], 2):
+        require(
+            isinstance(r[0], Decimal)
+            and (isinstance(r[4], Decimal) or "check amount" in r[13]),
+            f"Unexpected source data type on Coding row {i}. Rebuild the review.",
+        )
         account, decision, note = r[14:]
         require(
             decision in ("Pending", "Hold", "Reviewed")
@@ -5608,13 +5627,7 @@ def coding_review(
             ref = cell.getAttribute("r")
             if ref in ("B3", "B4"):
                 f = element(cell, "f")
-                f.appendChild(
-                    doc.createTextNode(
-                        f'COUNTIFS(Coding!P2:P{len(main)},"Reviewed",Coding!O2:O{len(main)},"<>")'
-                        if ref == "B3"
-                        else "B2-B3"
-                    )
-                )
+                f.appendChild(doc.createTextNode(_progress_formulas(len(main))[ref]))
                 cell.insertBefore(f, cell.firstChild)
         parts[path] = doc.toxml(encoding="utf-8")
     raw = pack(parts)
@@ -5657,7 +5670,7 @@ class Tools:
             pass
         return json.dumps(
             dict(
-                version="9.2.0",
+                version="9.2.1",
                 spreadsheet_tools=True,
                 multi_sheet_edits=True,
                 max_sheets_per_call=MAX_SHEETS,

@@ -1,31 +1,37 @@
-# Install Document Toolkit V9.2 in Open WebUI
+# Install Document Toolkit V9.2.1 in Open WebUI
 
 You need permission to create Workspace tools and a model that supports tool calls. The toolkit uses the server's Python environment. It needs no separate provider key or general code execution setting. Existing installations of Pillow, pypdf and PyMuPDF enable optional features. The toolkit does not install packages.
 
-Choose one installation method. The V9.2 JSON has a separate tool ID so you can keep the previous version disabled while testing. To update an existing V9.2 installation, replace its source with the TXT and save. Keep access private. V9.2 coding reviews use the Python standard library and Open WebUI file services.
+## Update an existing V9.2 installation
+
+The V9.2 installer now contains **9.2.1** and keeps the same tool ID. Open your existing tool in **Workspace → Tools**, replace its entire source with the raw contents of [DocumentToolkit.txt](DocumentToolkit.txt), and save. Keep access private. The existing display name may still say V9.2. Check the version using the diagnostic below. Importing the JSON again may cause a duplicate ID error.
+
+This patch leaves shared register candidates unresolved, checks both progress formulas against their expected definitions and reports the affected row when a numeric source amount is stored as text. Existing workbooks retain their original matches. If several transactions could share a register row, particularly with date tolerance enabled, generate a fresh review from the original inputs and compare it with your saved decisions. Keep the old file for reference. A spreadsheet editor that rewrites a progress formula can trigger the check even if the result is equivalent.
+
+For a new installation choose one method below. V9.2.1 coding reviews use the Python standard library and Open WebUI file services.
 
 ## Import the JSON file
 
 1. Open [DocumentToolkit-V9.2.json](DocumentToolkit-V9.2.json) and select **Download raw file**.
 2. In Open WebUI, go to **Workspace → Tools** and choose **Import Tools** from the tools menu.
 3. Select the downloaded JSON file. Review the code before confirming the import. Workspace tools run Python on the server.
-4. Confirm that **Document Toolkit V9.2** appears and that access is private. If the ID already exists, check the installed version before making changes.
+4. Confirm that **Document Toolkit V9.2.1** appears and that access is private. If the ID already exists, check the installed version before making changes.
 
 ## Install by copying the source
 
 1. Open [DocumentToolkit.txt](DocumentToolkit.txt) and select **Copy raw file**. Include the opening version block.
-2. In **Workspace → Tools**, select **+ Create**. Name the tool **Document Toolkit V9.2**.
+2. In **Workspace → Tools**, select **+ Create**. Name the tool **Document Toolkit V9.2.1**.
 3. Replace all starter code with the copied text. Review it, keep access private and save. If creation is unavailable, ask your administrator to check Workspace permissions.
 
 ## Verify the installation
 
-Start a new private, saved chat. Use **+** beside the message box to enable **Document Toolkit V9.2**. Leave earlier versions disabled. If available, select **Native** under **Model controls → Controls → Advanced Params → Function Calling**.
+Start a new private, saved chat. Use **+** beside the message box to enable **Document Toolkit V9.2.1**. Leave earlier versions disabled. If available, select **Native** under **Model controls → Controls → Advanced Params → Function Calling**.
 
 Before attaching files, send this prompt.
 
 > Call check_capabilities. Show me the version, signed-in context, optional features and output extension policy. Do not open files or create anything.
 
-Expand the tool call and check for version **9.2.0** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
+Expand the tool call and check for version **9.2.1** and a signed-in context. A text reply alone does not verify installation. If the call fails or the signed-in context is missing, record the error and check permissions before continuing.
 
 ## Review safeguards
 
