@@ -1,18 +1,20 @@
 # Document Toolkit
 
-Version 8.5.2 for Open WebUI.
+Version 9.0.0 for Open WebUI.
+
+Use `create_coding_review` to compare a transaction export with an optional register and prior coding. The new XLSX separates suggested accounts from final decisions. Review unmatched records, follow internal source links and resume a saved copy with `review_transactions` using `view="progress"`. No entries are posted.
 
 Inspect ranges on up to 20 visible XLSX tabs with `read_table` and `ranges_json`. Apply a set of value and formula changes in one copy with `edit_excel` and `sheet_edits_json`. The toolkit checks stored styles and worksheet layout before returning the file. See the installation guide for limits.
 
 Use `review_transactions` for totals, vendor groups, possible duplicates and selected columns from a transaction export. Use `list_files` once and request the summary before paging through details. It can flag filename candidates for review. It does not verify document contents or post entries.
 
-V8.5 supports multiple uploads in one private saved chat and reopening eligible PDF, XLSX and ZIP outputs by filename or reuse ID. Use a separate chat for each project. The toolkit checks the full upload inventory on the active branch.
+V9 supports multiple uploads in one private saved chat and reopening eligible PDF, XLSX and ZIP outputs by filename or reuse ID. Use a separate chat for each project. The toolkit checks the full upload inventory on the active branch.
 
 Upload a ZIP to list and use supported documents inside it. Create a revised archive by selecting members and optionally specifying new folder paths. The installation guide includes limits and a test prompt.
 
 ## Installation
 
-[Detailed installation guide](../Install-V8.5.md) · [JSON import file](../DocumentToolkit-V8.5.json)
+[Detailed installation guide](../Install-V9.md) · [JSON import file](../DocumentToolkit-V9.json)
 
 For manual installation, follow these steps.
 

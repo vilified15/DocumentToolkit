@@ -1,7 +1,7 @@
 """
 title: Document Toolkit
-description: Summarize and review transaction exports, read CSV/XLSX, roll forward workbooks with formulas and refreshed backup, group images and PDFs, and generate reconciliation packets.
-version: 8.5.2
+description: Build coding reviews and reconcile evidence. Summarize and review transaction exports, read CSV/XLSX, roll forward workbooks with formulas and refreshed backup, group images and PDFs, and generate reconciliation packets.
+version: 9.0.0
 """
 
 import asyncio
@@ -976,7 +976,7 @@ def backup_sheet(z, sources, main, rel, links, standalone):
     return targets, bool(media), unavailable
 
 
-def sheet(rows, fields, plan, orders, sources=None, standalone=False):
+def sheet(rows, fields, plan, orders, sources=None, standalone=False, coding=False):
     if sources:
         require(
             len(fields) < 24 and all(h.strip().casefold() != "backup" for h in rows[0]),
@@ -1097,15 +1097,21 @@ def sheet(rows, fields, plan, orders, sources=None, standalone=False):
                     xml.append(
                         f'<c r="{ref}" s="{2 if isinstance(v, Decimal) else 0}"><v>{v}</v></c>'
                     )
+                elif coding and i > 1 and j in (14, 16) and not v:
+                    xml.append(f'<c r="{ref}" s="4"/>')
                 elif v:
                     value = escape(re.sub(r"_(?=[xX][0-9a-fA-F]{4}_)", "_x005F_", v))
                     xml.append(
-                        f'<c r="{ref}" t="inlineStr" s="{1 if i == 1 else 3 if sources and j == visible - 1 else 0}"><is><t xml:space="preserve">{value}</t></is></c>'
+                        f'<c r="{ref}" t="inlineStr" s="{1 if i == 1 else 4 if coding and j in (14, 15, 16) else 5 if coding and j == 13 else 3 if sources and j == visible - 1 else 0}"><is><t xml:space="preserve">{value}</t></is></c>'
                     )
             xml.append("</row>")
         xml.append(
             f'</sheetData><autoFilter ref="A1:{chr(64 + len(widths))}{len(rows)}"/>'
         )
+        if coding:
+            xml.append(
+                f'<dataValidations count="1"><dataValidation type="list" allowBlank="0" showErrorMessage="1" sqref="P2:P{len(rows)}"><formula1>"Pending,Hold,Reviewed"</formula1></dataValidation></dataValidations>'
+            )
         if sources:
             xml.append("<hyperlinks>")
             for i, top in targets.items():
@@ -2184,7 +2190,16 @@ _TRANSACTION_FIELDS = {
         "description",
         "bank description",
     ),
-    "number": ("num", "no.", "number", "ref no.", "transaction number"),
+    "number": (
+        "num",
+        "no.",
+        "number",
+        "ref no.",
+        "transaction number",
+        "invoice",
+        "invoice number",
+        "reference",
+    ),
     "type": ("transaction type", "type"),
     "account": ("account", "account name", "category"),
     "split": ("split", "split account", "split account full name"),
@@ -2241,8 +2256,11 @@ def transaction_review(
     start=1,
     limit=100,
     columns=None,
+    records_only=False,
 ):
     """Read one literal transaction table. Never infer an amount or drop a duplicate."""
+    if view == "progress":
+        return coding_progress(data, labels, file_id, start, limit)
     require(
         view in ("summary", "rows", "exceptions", "vendors")
         and type(start) is int
@@ -2352,6 +2370,8 @@ def transaction_review(
     for bucket in duplicates:
         for issues in bucket:
             issues.append("possible duplicate")
+    if records_only:
+        return title, records
     # A filename is only a candidate, never evidence of document contents.
     backup_names = {}
     for i, label in enumerate(labels, 1):
@@ -2493,12 +2513,17 @@ def pack(parts):
     return raw
 
 
-def make_book(rows, sources=None):
+def make_book(rows, sources=None, coding=False):
     rows = rectangular(rows)
     require(len(rows[0]) <= 24, "New tables support up to 24 columns.")
     require(all(isinstance(x, str) and x.strip() for x in rows[0]), "Use text headers.")
     return sheet(
-        rows, ["custom"] * len(rows[0]), {"groups": [], "mode": "general"}, [], sources
+        rows,
+        ["custom"] * len(rows[0]),
+        {"groups": [], "mode": "general"},
+        [],
+        sources,
+        coding=coding,
     )
 
 
@@ -4508,6 +4533,644 @@ def vendor_close(data, labels, period, threshold, reviewer):
     return raw, summary
 
 
+# Transaction review is deterministic. Never infer document contents from a name.
+def _normalized(value):
+    return " ".join(str(value).casefold().split())
+
+
+def _coding_history(data, labels, fid, tab, account_column):
+    if not fid:
+        require(not tab and not account_column, "Select the prior file first.")
+        return {}, []
+    _, title, rows, formulas = table_data(data, labels, fid, tab)
+    require(
+        rows and account_column.strip(), "Choose the prior coding column explicitly."
+    )
+    for number, row in enumerate(rows[:50], 1):
+        headers = [_normalized(v) for v in row]
+        vendors = [
+            i for i, v in enumerate(headers) if v in _TRANSACTION_FIELDS["vendor"]
+        ]
+        if vendors and _normalized(account_column) in headers:
+            break
+    else:
+        raise ToolkitError(
+            "Prior table needs a vendor and the specified coding column."
+        )
+    require(
+        len(vendors) == 1 and headers.count(_normalized(account_column)) == 1,
+        "Ambiguous prior columns.",
+    )
+    vendor = vendors[0]
+    code = headers.index(_normalized(account_column))
+    require(
+        code != vendor
+        and not any(coordinate(ref)[1] - 1 in (vendor, code) for ref in formulas),
+        "Use separate literal prior vendor and account columns.",
+    )
+    history = {}
+    seen = set()
+    source = []
+    for n, row in enumerate(rows[number:], number + 1):
+        if (
+            not any(str(v).strip() for v in row)
+            or [_normalized(v) for v in row] == headers
+        ):
+            continue
+        key = _normalized(row[vendor])
+        value = str(row[code]).strip()
+        signature = tuple(_normalized(x) for x in row)
+        reason = ""
+        if (
+            not key
+            or not value
+            or _normalized(value).startswith(
+                ("uncategorized", "unassigned", "ask my accountant", "not specified")
+            )
+        ):
+            reason = "Missing or uncoded"
+        elif signature in seen:
+            reason = "Repeated row"
+        else:
+            seen.add(signature)
+            history.setdefault(key, Counter())[value] += 1
+        source.append(
+            [_prior_source(fid, title, n), str(row[vendor]), value, reason or "Counted"]
+        )
+    return history, source
+
+
+def _prior_source(fid, title, row):
+    return f"{fid} / {title} / {row}"
+
+
+def _coding_records(data, labels, fid, tab, header=0):
+    return transaction_review(data, labels, fid, tab, header, records_only=True)
+
+
+def _support_rows(data, labels, support_id, support_tab, support_json):
+    if not support_json:
+        require(support_id or not support_tab, "Select the support file first.")
+        if support_id:
+            return _coding_records(data, labels, support_id, support_tab)
+        return "", []
+    require(
+        not support_id and not support_tab,
+        "Use a support table or extracted rows, not both.",
+    )
+    source = parse(support_json)
+    require(
+        isinstance(source, list) and 1 <= len(source) <= 250,
+        "Supply 1–250 extracted records.",
+    )
+    records = []
+    for n, item in enumerate(source, 1):
+        require(
+            isinstance(item, dict)
+            and set(item) == {"file_id", "date", "vendor", "number", "amount"},
+            "Each support row needs file_id, date, vendor, number and amount.",
+        )
+        i = item["file_id"]
+        require(
+            type(i) is int
+            and 1 <= i <= len(labels)
+            and labels[i - 1].startswith(("PDF ", "Image ")),
+            "Choose a listed PDF or image as evidence.",
+        )
+        require(
+            all(isinstance(item[k], str) for k in ("date", "vendor", "number")),
+            "Use text dates, vendors and references.",
+        )
+        v = {k: str(item[k]).strip() for k in ("date", "vendor", "number", "amount")}
+        issues = []
+        try:
+            v["date"] = _transaction_date(v["date"], {})
+        except (ValueError, ToolkitError):
+            issues.append("check date")
+        try:
+            v["amount"] = str(_transaction_amount(item["amount"]))
+        except ToolkitError:
+            issues.append("check amount")
+        if not v["vendor"]:
+            issues.append("missing vendor")
+        v["position"] = i
+        records.append((n, v, issues))
+    return "Extracted", records
+
+
+def _coding_links(records, support, opposite):
+    # Require a unique candidate in BOTH directions. Do not greedily consume rows.
+    def key(v, issues, reverse=False):
+        if issues or not v.get("vendor") or not Decimal(v["amount"]):
+            return None
+        return (
+            _normalized(v["vendor"]),
+            v["date"],
+            Decimal(v["amount"]) * (-1 if reverse else 1),
+        )
+
+    refs = [
+        Counter(_normalized(v.get("number", "")) for _, v, _ in group)
+        for group in (records, support)
+    ]
+    counts = Counter(v.get("position") for _, v, _ in support)
+    buckets = {}
+    for j, (_, v, issues) in enumerate(support):
+        if v.get("position") and counts[v["position"]] > 1:
+            issues.append("repeated document")
+        ref = _normalized(v.get("number", ""))
+        if ref and refs[1][ref] > 1:
+            issues.append("repeated reference")
+        k = key(v, issues, opposite)
+        if k:
+            buckets.setdefault(k, []).append(j)
+    by_ref = {_normalized(v.get("number", "")): (v, issues) for _, v, issues in support}
+    choices = {}
+    for i, (_, v, issues) in enumerate(records):
+        ref = _normalized(v.get("number", ""))
+        if ref and refs[0][ref] > 1:
+            issues.append("repeated reference")
+        k = key(v, issues)
+        if not k:
+            continue
+        if ref and ref in by_ref:
+            evidence, problems = by_ref[ref]
+            if problems or refs[1][ref] > 1:
+                issues.append("support needs review")
+                continue
+            comparison = key(evidence, problems, opposite)
+            if k != comparison:
+                if comparison:
+                    issues.extend(
+                        field + " mismatch"
+                        for field, a, b in zip(
+                            ("vendor", "date", "amount"), k, comparison
+                        )
+                        if a != b
+                    )
+                else:
+                    issues.append("invalid support")
+                continue
+        possible = buckets.get(k, [])
+        filtered = [
+            j
+            for j in possible
+            if not ref
+            or not support[j][1].get("number")
+            or ref == _normalized(support[j][1]["number"])
+        ]
+        if possible and not filtered:
+            issues.append("reference mismatch")
+        elif len(filtered) > 1:
+            issues.append("ambiguous support")
+        elif filtered:
+            choices[i] = filtered[0]
+    counts = Counter(choices.values())
+    for i, j in list(choices.items()):
+        if counts[j] != 1:
+            records[i][2].append("shared support candidate")
+            del choices[i]
+    return choices
+
+
+CODING_HEADERS = (
+    "Source row",
+    "Date",
+    "Vendor",
+    "Reference",
+    "Signed amount",
+    "Description",
+    "Current coding",
+    "Suggested account",
+    "Prior examples",
+    "Support status",
+    "Support row",
+    "File ID",
+    "Backup name",
+    "Review flags",
+    "Final account",
+    "Decision",
+    "Reviewer notes",
+)
+
+
+def coding_progress(data, labels, file_id, start, limit):
+    require(
+        type(start) is int and start >= 1 and type(limit) is int and 1 <= limit <= 200,
+        "Choose a valid starting row and limit.",
+    )
+    _, _, rows, formulas = table_data(data, labels, file_id, "Coding")
+    require(
+        len(rows) > 1 and rows[0] == list(CODING_HEADERS) and not formulas,
+        "Use an unaltered V9 Coding layout with literal decisions.",
+    )
+    pending = []
+    reviewed = 0
+    for n, row in enumerate(rows[1:], 2):
+        if str(row[15]).casefold() == "reviewed" and str(row[14]).strip():
+            reviewed += 1
+        elif n >= start:
+            pending.append(
+                [
+                    n,
+                    row[0],
+                    str(row[2])[:80],
+                    str(row[3])[:60],
+                    str(row[4]),
+                    str(row[7])[:80],
+                    str(row[13])[:160],
+                ]
+            )
+    page = []
+    size = 0
+    for item in pending[:limit]:
+        size += len(json.dumps(item, default=str)) + 2
+        if size > 18000:
+            break
+        page.append(item)
+    return json.dumps(
+        dict(
+            reviewed=reviewed,
+            remaining=len(rows) - 1 - reviewed,
+            columns=[
+                "coding_row",
+                "source_row",
+                "vendor",
+                "reference",
+                "amount",
+                "suggestion",
+                "flags",
+            ],
+            pending=page,
+            next_start=pending[len(page)][0] if len(page) < len(pending) else None,
+            notice="Reviewer-entered status only. Never mark a row Reviewed without explicit approval.",
+        ),
+        default=str,
+    )
+
+
+def _review_navigation(parts, names, main, register, exceptions, files):
+    # Internal links only. Destinations are based on the original row order.
+    def connect(tab, links):
+        if not links:
+            return
+        path = names[tab]
+        nodes = "".join(
+            f'<hyperlink ref="{ref}" location="{target}"/>' for ref, target in links
+        )
+        xml = parts[path]
+        require(xml.endswith(b"</worksheet>"), "Unexpected generated sheet.")
+        parts[path] = (
+            xml[: -len(b"</worksheet>")]
+            + f"<hyperlinks>{nodes}</hyperlinks></worksheet>".encode()
+        )
+
+    positions = {row[0]: i for i, row in enumerate(main[1:], 2)}
+    file_rows = {row[0]: i for i, row in enumerate(files[1:], 2)}
+    support_rows = {row[0]: i for i, row in enumerate(register[1:], 2)}
+    connect(
+        "Exceptions",
+        [
+            (f"A{i}", f"Coding!A{positions[row[0]]}")
+            for i, row in enumerate(exceptions[1:], 2)
+        ],
+    )
+    connect(
+        "Support",
+        [
+            (f"F{i}", f"Coding!A{positions[row[5]]}")
+            for i, row in enumerate(register[1:], 2)
+            if row[5]
+        ],
+    )
+    connect(
+        "Coding",
+        [
+            (f"K{i}", f"Support!A{support_rows[row[10]]}")
+            for i, row in enumerate(main[1:], 2)
+            if row[10]
+        ]
+        + [
+            (f"M{i}", f"Files!A{file_rows[row[11]]}")
+            for i, row in enumerate(main[1:], 2)
+            if row[11]
+        ],
+    )
+    path = names["Coding"]
+    parts[path] = parts[path].replace(
+        b'ySplit="1" topLeftCell="A2" activePane="bottomLeft"',
+        b'xSplit="3" ySplit="1" topLeftCell="D2" activePane="bottomRight"',
+        1,
+    )
+
+    # Append formats after adding tabs so all generated sheets share the base styles.
+    with dom(parts, "xl/styles.xml") as doc:
+        fills = doc.getElementsByTagNameNS(MAIN, "fills")[0]
+        formats = doc.getElementsByTagNameNS(MAIN, "cellXfs")[0]
+        require(
+            fills.getAttribute("count") == "3" and formats.getAttribute("count") == "4",
+            "Unexpected generated styles.",
+        )
+        for idx, rgb in enumerate(("FFE2F1FC", "FFFFE8BD"), 3):
+            pattern = element(
+                element(fills, "fill"), "patternFill", patternType="solid"
+            )
+            element(pattern, "fgColor", rgb=rgb)
+            element(pattern, "bgColor", indexed=64)
+            xf = element(
+                formats,
+                "xf",
+                numFmtId=0,
+                fontId=0,
+                fillId=idx,
+                borderId=0,
+                xfId=0,
+                applyFill=1,
+                applyAlignment=1,
+            )
+            element(xf, "alignment", vertical="center", wrapText=1)
+        fills.setAttribute("count", "5")
+        formats.setAttribute("count", "6")
+        parts["xl/styles.xml"] = doc.toxml(encoding="utf-8")
+
+
+def coding_review(
+    data,
+    labels,
+    file_id,
+    tab="",
+    header_row=0,
+    prior_id=0,
+    prior_tab="",
+    account_column="",
+    support_id=0,
+    support_tab="",
+    support_json="",
+    support_sign="opposite",
+):
+    require(
+        support_sign in ("opposite", "same"), "Choose opposite or same support sign."
+    )
+    require(
+        all(type(i) is int and i >= 0 for i in (file_id, prior_id, support_id))
+        and file_id > 0,
+        "Use numbered table positions.",
+    )
+    inputs = [
+        (i, s)
+        for i, s in [(file_id, tab), (prior_id, prior_tab), (support_id, support_tab)]
+        if i
+    ]
+    for i, s in inputs:
+        require(
+            i <= len(data)
+            and data[i - 1] is not None
+            and labels[i - 1].startswith(("CSV ", "XLSX ")),
+            "Select a listed CSV or XLSX.",
+        )
+        require(
+            all(
+                data[i - 1] != data[j - 1]
+                for j, _ in inputs
+                if j != i and j <= len(data)
+            ),
+            "Do not reuse identical tables as separate sources.",
+        )
+        require(
+            all(i != j or (s and t and s != t) for j, t in inputs if (i, s) != (j, t))
+            and inputs.count((i, s)) == 1,
+            "Use distinct sources or explicitly name different worksheets.",
+        )
+    title, records = _coding_records(data, labels, file_id, tab, header_row)
+    require(
+        len(records) <= 5000, "Split into batches of at most 5,000 transaction rows."
+    )
+    history, prior_rows = _coding_history(
+        data, labels, prior_id, prior_tab, account_column
+    )
+    support_title, support = _support_rows(
+        data, labels, support_id, support_tab, support_json
+    )
+    require(
+        len(support) <= 5000 and len(prior_rows) <= 9999,
+        "Reduce the support or history table.",
+    )
+    links = _coding_links(records, support, support_sign == "opposite")
+    reverse = {j: i for i, j in links.items()}
+    docs = {}
+    for i, label in enumerate(labels, 1):
+        if label.startswith(("PDF ", "Image ")):
+            stem = label.split(" ", 1)[1].rsplit("/", 1)[-1].rpartition(".")[0]
+            if stem:
+                docs.setdefault(_normalized(stem), []).append(i)
+    used = set()
+    main = [list(CODING_HEADERS)]
+    exceptions = [["Source row", "Vendor", "Reference", "Review flags"]]
+    register = [
+        [
+            "Support row",
+            "Date",
+            "Vendor",
+            "Reference",
+            "Amount",
+            "Transaction row",
+            "Status",
+            "File ID",
+        ]
+    ]
+    for j, (n, v, issues) in enumerate(support):
+        register.append(
+            [
+                n,
+                v["date"],
+                v.get("vendor", ""),
+                v.get("number", ""),
+                v["amount"] if "check amount" in issues else Decimal(v["amount"]),
+                records[reverse[j]][0] if j in reverse else "",
+                "Paired" if j in reverse else "; ".join(issues) or "Unpaired",
+                v.get("position", ""),
+            ]
+        )
+    suggested = 0
+    total = Decimal("0.00")
+    excluded = 0
+    reserved = {v["position"] for _, v, _ in support if "position" in v}
+    for i, (n, v, issues) in enumerate(records):
+        ref = v.get("number", "")
+        vendor = v.get("vendor", "")
+        amount = v["amount"]
+        if "check amount" not in issues:
+            amount = Decimal(amount)
+        if "check amount" in issues or "check date" in issues:
+            excluded += 1
+        else:
+            total += amount
+        choices = history.get(_normalized(vendor), {})
+        count = sum(choices.values())
+        code = ""
+        if len(choices) == 1 and count >= 2:
+            code = next(iter(choices))
+            suggested += 1
+        elif len(choices) > 1:
+            issues.append("conflicting prior accounts")
+        else:
+            issues.append("insufficient history")
+        j = links.get(i)
+        evidence = support[j][1] if j is not None else {}
+        stem = _normalized(ref or evidence.get("number", ""))
+        files = docs.get(stem, [])
+        position = evidence.get("position")
+        if (
+            position is None
+            and len(files) == 1
+            and files[0] not in reserved
+            and "repeated reference" not in issues
+        ):
+            position = files[0]
+        if position:
+            used.add(position)
+        else:
+            issues.append("ambiguous backup" if files else "no backup candidate")
+        if j is None:
+            issues.append(
+                "no unique register match" if support else "no support register"
+            )
+        status = (
+            "Register match"
+            if j is not None
+            else "Filename only"
+            if position
+            else "Unmatched"
+        )
+        flags = "; ".join(issues)
+        if flags:
+            exceptions.append([n, vendor, ref, flags])
+        main.append(
+            [
+                n,
+                v["date"],
+                vendor,
+                ref,
+                amount,
+                v.get("description", ""),
+                v.get("split") or v.get("account", ""),
+                code,
+                count,
+                status,
+                support[j][0] if j is not None else "",
+                position or "",
+                labels[position - 1] if position else "",
+                flags,
+                "",
+                "Pending",
+                "",
+            ]
+        )
+    inventory_rows = [["File ID", "File", "Status"]] + [
+        [i, label, "Candidate" if i in used else "Unassigned"]
+        for i, label in enumerate(labels, 1)
+        if label.startswith(("Image ", "PDF "))
+    ]
+    result = dict(
+        transaction_rows=len(records),
+        included_amount=str(total),
+        excluded_rows=excluded,
+        register_matches=len(links),
+        unpaired_support=len(support) - len(links),
+        suggestions=suggested,
+        exceptions=len(exceptions) - 1,
+        unassigned_files=len(inventory_rows) - 1 - len(used),
+    )
+    progress = [
+        ["Review control", "Value", "Meaning"],
+        ["Rows", len(records), "All transactions start Pending."],
+        ["Reviewed", 0, "Enter Reviewed in Decision after checking the final account."],
+        ["Remaining", len(records), "Rows less Reviewed"],
+        [
+            "Signed total",
+            total,
+            "Excludes unusable dates or amounts. Includes possible duplicates.",
+        ],
+        ["Excluded", excluded, "Inspect these rows before relying on totals."],
+        [
+            "Register matches",
+            len(links),
+            "Unique vendor, date and amount. References must agree when both exist.",
+        ],
+        [
+            "Amount convention",
+            support_sign,
+            "Compared with the signed transaction amount.",
+        ],
+        [
+            "Unpaired support",
+            result["unpaired_support"],
+            "See Support for all records.",
+        ],
+        [
+            "Rows flagged",
+            result["exceptions"],
+            "Exceptions and suggested accounts are snapshots.",
+        ],
+        ["Transaction source", f"{file_id} / {title}", "See Source row on Coding."],
+        [
+            "Support source",
+            f"{support_id} / {support_title}"
+            if support_id
+            else support_title or "None",
+            "No automated visual verification.",
+        ],
+        [
+            "Prior field",
+            account_column or "None",
+            "At least two distinct examples and one consistent account.",
+        ],
+    ]
+    parts = unpack(make_book(main, coding=True))
+    parts[WB] = parts[WB].replace(b'name="Index"', b'name="Coding"', 1)
+    for name, rows in [
+        ("Progress", progress),
+        ("Exceptions", exceptions),
+        ("Support", register),
+        ("Prior Coding", [["Source", "Vendor", "Account", "Use"]] + prior_rows),
+        ("Files", inventory_rows),
+    ]:
+        add_tab(parts, name, rows)
+    names = tabs(parts)
+    _review_navigation(parts, names, main, register, exceptions, inventory_rows)
+    # Fixed formulas. Do not inject user text into calculations.
+    path = names["Progress"]
+    with dom(parts, path) as doc:
+        for cell in doc.getElementsByTagNameNS(MAIN, "c"):
+            ref = cell.getAttribute("r")
+            if ref in ("B3", "B4"):
+                f = element(cell, "f")
+                f.appendChild(
+                    doc.createTextNode(
+                        f'COUNTIFS(Coding!P2:P{len(main)},"Reviewed",Coding!O2:O{len(main)},"<>")'
+                        if ref == "B3"
+                        else "B2-B3"
+                    )
+                )
+                cell.insertBefore(f, cell.firstChild)
+        parts[path] = doc.toxml(encoding="utf-8")
+    raw = pack(parts)
+    _, _, written, formulas = table_data([raw], ["XLSX Review"], 1, "Coding")
+    require(
+        not formulas
+        and len(written) == len(main)
+        and all(
+            a[0] == b[0] and a[4] == b[4] and b[15] == "Pending"
+            for a, b in zip(main[1:], written[1:])
+        ),
+        "Coding worksheet verification failed.",
+    )
+    result["notice"] = (
+        "Review suggestions and original documents. Filename candidates do not verify contents. No entries posted."
+    )
+    return raw, result
+
+
 class Tools:
     async def check_capabilities(
         self, __user__: dict | None = None, __request__=None
@@ -4527,11 +5190,12 @@ class Tools:
             pass
         return json.dumps(
             dict(
-                version="8.5.2",
+                version="9.0.0",
                 spreadsheet_tools=True,
                 multi_sheet_edits=True,
                 max_sheets_per_call=MAX_SHEETS,
                 transaction_review=True,
+                coding_review=True,
                 max_files=MAX_FILES,
                 batch_mib=250,
                 active_mib=60,
@@ -4577,7 +5241,9 @@ class Tools:
         stage = "attachments"
         try:
             keep = None
-            if action in (
+            if action == "coding":
+                keep = [params[k] for k in ("file_id", "prior_id", "support_id")]
+            elif action in (
                 "read",
                 "transactions",
                 "audit",
@@ -4599,7 +5265,7 @@ class Tools:
                 [] if reuse is None else reuse,
                 discover=action == "list",
                 keep=keep,
-                table_only=action in ("read", "transactions")
+                table_only=action in ("read", "transactions", "coding")
                 or (action == "revise" and bool(params.get("sheet_edits_json"))),
             )
             if action == "list":
@@ -4623,7 +5289,12 @@ class Tools:
                 return await asyncio.to_thread(
                     transaction_review, data, labels, **params
                 )
-            if action == "close":
+            if action == "coding":
+                name = safe_name(params.pop("name"), ".xlsx")
+                raw, summary = await asyncio.to_thread(
+                    coding_review, data, labels, **params
+                )
+            elif action == "close":
                 raw, summary = await asyncio.to_thread(
                     vendor_close, data, labels, **params
                 )
@@ -4919,6 +5590,48 @@ class Tools:
             plan=plan_json,
         )
 
+    async def create_coding_review(
+        self,
+        batch_key: str,
+        file_id: int,
+        tab: str = "",
+        header_row: int = 0,
+        prior_id: int = 0,
+        prior_tab: str = "",
+        account_column: str = "",
+        support_id: int = 0,
+        support_tab: str = "",
+        support_json: str = "",
+        support_sign: str = "opposite",
+        name: str = "Coding Review",
+        reuse_ids: list[str] = None,
+        __metadata__: dict | None = None,
+        __files__: list | None = None,
+        __user__: dict | None = None,
+        __request__=None,
+    ) -> str:
+        """Build a new review XLSX from a transaction CSV/XLSX (Date, Amount, Name, Num). Call list_files first. Use prior_id and exact account_column only for confirmed prior coding. Optional support_id is a register with Date, Amount, Name, Num. Choose support_sign opposite for positive invoices vs negative expenses or same for signed records. Alternatively support_json is a JSON string of visually confirmed rows like [{"file_id":2,"vendor":"Elm","date":"2026-12-01","amount":"15.00","number":"001"}]. Never invent evidence from filenames. Report exclusions, unmatched support and exceptions. To resume use edit_excel on the returned copy, never silently regenerate or post."""
+        return await self._run(
+            "coding",
+            __metadata__,
+            __files__,
+            __user__,
+            __request__,
+            key=batch_key,
+            reuse=reuse_ids,
+            file_id=file_id,
+            tab=tab,
+            header_row=header_row,
+            prior_id=prior_id,
+            prior_tab=prior_tab,
+            account_column=account_column,
+            support_id=support_id,
+            support_tab=support_tab,
+            support_json=support_json,
+            support_sign=support_sign,
+            name=name,
+        )
+
     async def review_transactions(
         self,
         batch_key: str,
@@ -4934,7 +5647,7 @@ class Tools:
         __files__: list | None = None,
         __user__: dict | None = None,
     ) -> str:
-        """Use once for CSV/XLSX transactions with Date and Amount. Auto-detect headers in first 50 rows or specify header_row. Start with summary. Use exceptions, vendors or rows only as needed. Repeat with next_start as start. Optional columns selects detected keys like ["date","vendor","amount"]. US dates. Review excluded rows and possible duplicates. Never assume a match or post entries."""
+        """Use once for CSV/XLSX transactions with Date and Amount. Auto-detect headers in first 50 rows or specify header_row. Start with summary. Use exceptions, vendors or rows only as needed. For a saved V9 coding workbook use view="progress" to list pending decisions by worksheet row, even before Excel recalculates. Repeat with next_start as start. Optional columns selects detected keys like ["date","vendor","amount"]. US dates. Review excluded rows and possible duplicates. Never assume a match or post entries."""
         return await self._run(
             "transactions",
             __metadata__,
