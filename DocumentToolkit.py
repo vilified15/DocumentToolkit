@@ -1,7 +1,7 @@
 """
 title: Document Toolkit
 description: Build coding reviews and reconcile evidence. Summarize and review transaction exports, read CSV/XLSX, roll forward workbooks with formulas and refreshed backup, group images and PDFs, and generate reconciliation packets.
-version: 10.0.0
+version: 10.1.0
 """
 
 import asyncio
@@ -979,7 +979,7 @@ def backup_sheet(z, sources, main, rel, links, standalone, coding=False):
         anchor = '<drawing r:id="rId1"/>'
     z.writestr(
         "xl/worksheets/sheet2.xml",
-        f'<worksheet xmlns="{main}" xmlns:r="{rel}"><sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="19" customWidth="1"/><col min="2" max="2" width="120" customWidth="1"/></cols><sheetData>'
+        f'<worksheet xmlns="{main}" xmlns:r="{rel}"><sheetViews><sheetView workbookViewId="0" showGridLines="1"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols><col min="1" max="1" width="19" customWidth="1"/><col min="2" max="2" width="120" customWidth="1"/></cols><sheetData>'
         + "".join(rows)
         + "</sheetData><hyperlinks>"
         + "".join(returns)
@@ -1098,7 +1098,7 @@ def sheet(
             for col in zip(*rows)
         ]
         xml = [
-            f'<worksheet xmlns="{main}"><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>'
+            f'<worksheet xmlns="{main}"><sheetViews><sheetView workbookViewId="0" showGridLines="1"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>'
         ]
         for j, w in enumerate(widths, 1):
             xml.append(
@@ -2024,9 +2024,9 @@ def rectangular(rows):
         and rows
         and isinstance(rows[0], list)
         and 1 <= len(rows[0]) <= 100
-        and len(rows) <= 10000
+        and len(rows) <= 10001
         and len(rows) * len(rows[0]) <= 100000,
-        "Use 1–100 columns, up to 10,000 rows and 100,000 cells.",
+        "Use 1–100 columns, up to 10,001 rows and 100,000 cells.",
     )
     require(
         all(isinstance(r, list) and len(r) == len(rows[0]) for r in rows),
@@ -2043,10 +2043,10 @@ def csv_rows(raw):
             io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True
         ):
             require(
-                len(rows) < 10000
+                len(rows) < 10001
                 and len(row) <= 100
                 and (not rows or len(row) == len(rows[0])),
-                "Use rectangular CSV with up to 10,000 rows and 100 columns.",
+                "Use rectangular CSV with up to 10,001 rows and 100 columns.",
             )
             rows.append(row)
             require(len(rows) * len(row) <= 100000, "CSV exceeds 100,000 cells.")
@@ -2188,8 +2188,8 @@ def _read_tab(parts, names, tab):
         require((r, c) not in cells, "Repeated cell address.")
         height, width = max(height, r), max(width, c)
         require(
-            height <= 10000 and width <= 100 and height * width <= 100000,
-            "Reduce sheet to 100 columns, 10,000 rows and 100,000 cells.",
+            height <= 10001 and width <= 100 and height * width <= 100000,
+            "Reduce sheet to 100 columns, 10,001 rows and 100,000 cells.",
         )
         v = cell.findtext("{*}v", "")
         t = cell.get("t", "n")
@@ -2552,6 +2552,315 @@ def pack(parts):
     raw = stream.getvalue()
     require(len(raw) <= LIMIT, "Workbook exceeds 12 MiB. Split the batch.")
     return raw
+
+
+# V10.1 uses narrow header matches. Never infer a date from magnitude alone.
+_DISPLAY = {
+    "date": "mm/dd/yyyy",
+    "money": '"$"#,##0.00;("$"#,##0.00);"-";@',
+    "percent": "0.00%",
+    "quantity": "#,##0.00",
+    "integer": "#,##0",
+    "decimal": "#,##0.00",
+    "accounting": '_("$"* #,##0.00_);_("$"* (#,##0.00);_("$"* "-"??_);_(@_)',
+    "text": "@",
+    "general": "General",
+}
+
+
+def _kind(label):
+    h = str(label).strip().casefold()
+    if h in (
+        "date",
+        "invoice date",
+        "due date",
+        "posting date",
+        "transaction date",
+        "txn date",
+        "payment date",
+    ):
+        return "date"
+    if h in (
+        "amount",
+        "amount due",
+        "transaction amount",
+        "net amount",
+        "invoice amount",
+        "balance",
+        "debit",
+        "credit",
+        "cost",
+        "unit price",
+        "price",
+        "subtotal",
+        "total",
+        "dollars",
+    ):
+        return "money"
+    if h in ("%", "percent", "percentage", "tax %", "discount %"):
+        return "percent"
+    if h in ("quantity", "qty", "units"):
+        return "quantity"
+    return ""
+
+
+def _epoch(parts):
+    prop = xmlroot(parts[WB]).find("{*}workbookPr")
+    return prop is not None and prop.get("date1904") in ("1", "true")
+
+
+def _typed(value, kind, later=False):
+    from datetime import date
+
+    if not isinstance(value, str) or not value or not kind:
+        return value
+    if kind == "date":
+        try:
+            d = date.fromisoformat(_transaction_date(value, {}))
+            days = (d - (date(1904, 1, 1) if later else date(1899, 12, 31))).days
+            if days >= int(not later):
+                return days + int(not later and d >= date(1900, 3, 1))
+        except (ToolkitError, ValueError):
+            pass
+    elif (
+        kind == "money"
+        and re.fullmatch(
+            r"(?:-?\$?|\(\$?)(?:0|[1-9]\d{0,11}|[1-9]\d{0,2}(?:,\d{3}){1,3})(?:\.\d\d?)?\)?",
+            value,
+        )
+        and value.startswith("(") == value.endswith(")")
+    ):
+        return Decimal(value.strip("()").replace("$", "").replace(",", "")) * (
+            -1 if value.startswith("(") else 1
+        )
+    elif kind == "percent" and re.fullmatch(r"-?\d{1,4}(?:\.\d{1,8})?%", value):
+        return Decimal(value[:-1]) / 100
+    elif kind == "quantity" and re.fullmatch(r"(0|[1-9]\d{0,8})(\.\d{1,5})?", value):
+        return Decimal(value)
+    return value
+
+
+def _typed_rows(rows, later=False, source_later=False, literal_money=False):
+    kinds = [_kind(v) for v in rows[0]]
+    for row in rows[1:]:
+        for j, kind in enumerate(kinds):
+            if literal_money and kind == "money":
+                continue
+            if (
+                kind == "date"
+                and source_later != later
+                and isinstance(row[j], (int, Decimal))
+            ):
+                row[j] = _transaction_date(Decimal(row[j]), {"date1904": source_later})
+                require(
+                    isinstance(_typed(row[j], kind, later), int),
+                    "Date outside destination calendar.",
+                )
+            row[j] = _typed(row[j], kind, later)
+
+
+def _apply_formats(parts, targets):
+    """Clone cell styles, reusing matching formats without changing any existing XF."""
+    if not targets or "xl/styles.xml" not in parts:
+        return
+    with dom(parts, "xl/styles.xml") as doc:
+        root = doc.documentElement
+        xfs = root.getElementsByTagNameNS(MAIN, "cellXfs")[0]
+        bases = list(xfs.getElementsByTagNameNS(MAIN, "xf"))
+        groups = root.getElementsByTagNameNS(MAIN, "numFmts")
+        if groups:
+            group = groups[0]
+        else:
+            group = element(root, "numFmts")
+            root.insertBefore(group, root.firstChild)
+        codes = {
+            n.getAttribute("formatCode"): n.getAttribute("numFmtId")
+            for n in group.getElementsByTagNameNS(MAIN, "numFmt")
+        }
+        last = max(
+            [163]
+            + [
+                int(n.getAttribute("numFmtId"))
+                for n in doc.getElementsByTagNameNS(MAIN, "*")
+                if n.hasAttribute("numFmtId")
+            ]
+        )
+        lookup = {xf.toxml(): str(i) for i, xf in enumerate(bases)}
+        cache = {}
+        for cell, kind in targets:
+            key = (int(cell.getAttribute("s") or 0), kind)
+            if key not in cache:
+                code = _DISPLAY[kind]
+                if code not in codes:
+                    last += 1
+                    require(last < 65536, "No free custom number format.")
+                    element(group, "numFmt", numFmtId=last, formatCode=code)
+                    codes[code] = str(last)
+                    group.setAttribute(
+                        "count", str(len(group.getElementsByTagNameNS(MAIN, "numFmt")))
+                    )
+                xf = bases[key[0]].cloneNode(True)
+                xf.setAttribute("numFmtId", codes[code])
+                xf.setAttribute("applyNumberFormat", "1")
+                sig = xf.toxml()
+                if sig not in lookup:
+                    lookup[sig] = str(len(bases))
+                    bases.append(xf)
+                    xfs.appendChild(xf)
+                    xfs.setAttribute("count", str(len(bases)))
+                cache[key] = lookup[sig]
+            cell.setAttribute("s", cache[key])
+        parts["xl/styles.xml"] = doc.toxml(encoding="utf-8")
+
+
+def _format_table(parts, path, headers, generated=False):
+    kinds = [_kind(v) for v in headers]
+    if not any(kinds):
+        return
+    with dom(parts, path) as doc:
+        targets = []
+        for cell in doc.getElementsByTagNameNS(MAIN, "c"):
+            r, c = coordinate(cell.getAttribute("r"))
+            if (
+                r > 1
+                and c <= len(kinds)
+                and kinds[c - 1]
+                and cell.getAttribute("t") in ("", "n")
+            ):
+                if generated:
+                    cell.setAttribute("s", "2")
+                kind = kinds[c - 1]
+                if kind == "quantity" and re.fullmatch(
+                    r"-?\d+", cell.getElementsByTagNameNS(MAIN, "v")[0].firstChild.data
+                ):
+                    kind = "integer"
+                targets.append((cell, kind))
+        _apply_formats(parts, targets)
+        parts[path] = doc.toxml(encoding="utf-8")
+
+
+def _drop_tabs(parts, names, remove):
+    require(
+        isinstance(remove, list)
+        and all(isinstance(n, str) and n in names for n in remove)
+        and 0 < len(remove) == len(set(remove)) < len(names),
+        "List distinct visible tab names and keep at least one visible tab.",
+    )
+    paths = {names[n] for n in remove}
+    require(
+        len(paths) == len(remove) and len(set(names.values())) == len(names),
+        "Ambiguous sheet mapping.",
+    )
+    require(
+        not any(
+            n.startswith(
+                (
+                    "xl/pivot",
+                    "xl/charts/",
+                    "xl/externalLinks/",
+                    "xl/slicers/",
+                    "xl/queryTables/",
+                )
+            )
+            or n == "xl/connections.xml"
+            for n in parts
+        ),
+        "Remove tabs in Excel for linked or chart workbooks.",
+    )
+    for path in paths:
+        require(
+            "xl/worksheets/_rels/" + path.split("/")[-1] + ".rels" not in parts
+            and xmlroot(parts[path]).find("{*}sheetProtection") is None,
+            "Cannot remove protected tabs or tabs with related objects.",
+        )
+    book = xmlroot(parts[WB])
+    require(
+        len(book.findall("./{*}sheets/{*}sheet")) == len(names)
+        and book.find("{*}customWorkbookViews") is None,
+        "Use a workbook with visible sheets only.",
+    )
+    indices = [i for i, name in enumerate(names) if name in remove]
+    for path, raw in parts.items():
+        if path in paths or not path.startswith("xl/") or not path.endswith(".xml"):
+            continue
+        for node in xmlroot(raw).iter():
+            tag = node.tag.split("}")[-1]
+            if tag in (
+                "f",
+                "formula",
+                "formula1",
+                "formula2",
+                "definedName",
+                "calculatedColumnFormula",
+                "totalsRowFormula",
+                "hyperlink",
+            ):
+                expr = (
+                    (node.get("location", "") + (node.text or ""))
+                    .casefold()
+                    .replace("''", "'")
+                )
+                if (
+                    tag == "definedName"
+                    and int(node.get("localSheetId", -1)) in indices
+                ):
+                    continue
+                require(
+                    not re.search(r"\b(?:indirect|sheet|sheets)\s*\(|:[^!(),:]+!", expr)
+                    and not any(
+                        n.casefold() + end in expr
+                        for n in remove
+                        for end in ("!", "'!")
+                    ),
+                    "Possible sheet dependency. Keep the tab or resolve references in Excel.",
+                )
+    with dom(parts, WB) as doc:
+        ids = set()
+        for item in list(doc.getElementsByTagNameNS(MAIN, "sheet")):
+            if item.getAttribute("name") in remove:
+                ids.add(item.getAttributeNS(REL, "id"))
+                item.parentNode.removeChild(item)
+        for item in list(doc.getElementsByTagNameNS(MAIN, "definedName")):
+            if item.hasAttribute("localSheetId"):
+                old = int(item.getAttribute("localSheetId"))
+                if old in indices:
+                    item.parentNode.removeChild(item)
+                else:
+                    item.setAttribute(
+                        "localSheetId", str(old - sum(i < old for i in indices))
+                    )
+        for view in doc.getElementsByTagNameNS(MAIN, "workbookView"):
+            for attr in ("activeTab", "firstSheet"):
+                old = int(view.getAttribute(attr) or 0)
+                view.setAttribute(
+                    attr,
+                    str(0 if old in indices else old - sum(i < old for i in indices)),
+                )
+        parts[WB] = doc.toxml(encoding="utf-8")
+    for file, tag, attr, values in (
+        (RELS, "Relationship", "Id", ids),
+        (TYPES, "Override", "PartName", {"/" + p for p in paths}),
+    ):
+        with dom(parts, file) as doc:
+            for node in list(doc.getElementsByTagNameNS("*", tag)):
+                if node.getAttribute(attr) in values:
+                    node.parentNode.removeChild(node)
+            parts[file] = doc.toxml(encoding="utf-8")
+    for path in paths:
+        del parts[path]
+    invalidate_calculations(parts, True, set())
+    raw = pack(parts)
+    saved = unpack(raw)
+    require(
+        tabs(saved) == {k: v for k, v in names.items() if k not in remove}
+        and not paths.intersection(saved),
+        "Sheet removal verification failed.",
+    )
+    return raw, {
+        "removed_tabs": remove,
+        "remaining_tabs": list(tabs(saved)),
+        "notice": "Sheet removal is not secure erasure. Shared strings and metadata may remain.",
+    }
 
 
 def make_book(rows, sources=None, coding=False, preview_links=None):
@@ -3129,6 +3438,21 @@ def patch_cells(
         byrow = {int(r.getAttribute("r")): r for r in nodes("row")}
         cells = {c.getAttribute("r"): c for c in nodes("c")}
         original_styles = {k: c.getAttribute("s") for k, c in cells.items()}
+        shared = []
+        if "xl/sharedStrings.xml" in parts:
+            shared = [text_value(n) for n in xmlroot(parts["xl/sharedStrings.xml"])]
+        headers = {}
+        for key, item in cells.items():
+            if coordinate(key)[0] == 1:
+                value = "".join(n.firstChild.data for n in item.getElementsByTagNameNS(MAIN, "t")
+                                if n.firstChild)
+                if item.getAttribute("t") == "s":
+                    value = shared[int(item.getElementsByTagNameNS(MAIN, "v")[0].firstChild.data)]
+                headers[key[:-1]] = _kind(value)
+        later = _epoch(parts)
+        formats = []
+        inherited = {}
+        protected = bool(nodes("sheetProtection"))
         merged = []
         for merge in nodes("mergeCell"):
             a, b = merge.getAttribute("ref").split(":")
@@ -3173,11 +3497,13 @@ def patch_cells(
                 )
         if shared_rich is None:
             shared_rich = _rich_indices(parts)
-        for ref, v in (changes | formulas).items():
+        edits = changes | formulas
+        for ref in sorted(edits, key=coordinate):
+            v = edits[ref]
             r, c = coordinate(ref)
             require(
-                r <= 10000 and c <= 100,
-                "Edit cells within the first 10,000 rows and 100 columns.",
+                r <= 10001 and c <= 100,
+                "Edit cells within the first 10,001 rows and 100 columns.",
             )
             require(
                 not any(
@@ -3186,11 +3512,19 @@ def patch_cells(
                 ),
                 "Use the upper-left cell of a merged range.",
             )
+            col = ref.rstrip("0123456789")
+            kind = headers.get(col, "") if r > 1 else ""
+            if kind and ref in changes and not protected and not bulk:
+                v = changes[ref] = _typed(v, kind, later)
             clear = v is None
             v = literal(v)
             row = byrow.get(r)
             if row is None:
                 row = element(body, "row", r=r)
+                if r > 2 and r-1 in byrow and not protected:
+                    for attr in ("ht", "customHeight"):
+                        if byrow[r-1].hasAttribute(attr):
+                            row.setAttribute(attr, byrow[r-1].getAttribute(attr))
                 after = min((k for k in byrow if k > r), default=None)
                 if after:
                     body.insertBefore(row, byrow[after])
@@ -3231,6 +3565,15 @@ def patch_cells(
                     "Style source must be an existing cell on this sheet.",
                 )
                 cell.setAttribute("s", original_styles.get(origin) or "0")
+            elif not protected and ref not in cells and r > 2 and not clear:
+                prev = col + str(r-1)
+                origin = original_styles.get(prev) or inherited.get(prev)
+                if origin:
+                    cell.setAttribute("s", origin)
+                    inherited[ref] = origin
+            if (kind and not protected and not defer_calc and ref not in styles
+                    and cell.getAttribute("s") in ("", "0") and (ref in formulas or isinstance(v, (int, Decimal)))):
+                formats.append((cell, "integer" if kind=="quantity" and isinstance(v,(int,Decimal)) and int(v)==v else kind))
             while cell.firstChild:
                 cell.removeChild(cell.firstChild)
             if clear:
@@ -3255,6 +3598,7 @@ def patch_cells(
                 cell.setAttribute("t", "n")
                 t = element(cell, "v")
             t.appendChild(doc.createTextNode(str(v)))
+        _apply_formats(parts, formats)
         coords = [coordinate(c.getAttribute("r")) for c in nodes("c")]
         require(
             max(r for r, c in coords) * max(c for r, c in coords) <= 100000,
@@ -3469,13 +3813,288 @@ def make_table(parts, path, name, rows):
         parts[path] = doc.toxml(encoding="utf-8")
 
 
+def _rgb(value):
+    named = {
+        "amber": "FFE299",
+        "red": "FFC7CE",
+        "green": "C6EFCE",
+        "blue": "BDD7EE",
+        "navy": "143951",
+        "white": "FFFFFF",
+        "black": "000000",
+        "gray": "D9D9D9",
+    }
+    require(isinstance(value, str), "Use a color name or #RRGGBB.")
+    code = named.get(value.lower(), value.removeprefix("#"))
+    require(re.fullmatch("[0-9A-Fa-f]{6}", code), "Use a color name or #RRGGBB.")
+    return "FF" + code.upper()
+
+
+def _widths(doc, widths):
+    if not widths:
+        return
+    root = doc.documentElement
+    blocks = root.getElementsByTagNameNS(MAIN, "cols")
+    require(len(blocks) <= 1, "Complex column layout.")
+    cols = blocks[0] if blocks else element(root, "cols")
+    if not blocks:
+        before(root, cols, {"sheetData"})
+    for letter, width in widths.items():
+        require(
+            re.fullmatch("[A-Z]{1,2}", letter)
+            and type(width) in (int, Decimal)
+            and 1 <= width <= 255,
+            "Use column letters and widths from 1 to 255.",
+        )
+        col = coordinate(letter + "1")[1]
+        current = element(cols, "col")
+        for old in list(cols.getElementsByTagNameNS(MAIN, "col"))[:-1]:
+            lo, hi = int(old.getAttribute("min")), int(old.getAttribute("max"))
+            if lo > col:
+                cols.insertBefore(current, old)
+                break
+            if hi >= col:
+                cols.removeChild(current)
+                current = old.cloneNode(True)
+                if lo < col:
+                    left = old.cloneNode(True)
+                    left.setAttribute("max", str(col - 1))
+                    cols.insertBefore(left, old)
+                cols.insertBefore(current, old)
+                if col < hi:
+                    old.setAttribute("min", str(col + 1))
+                else:
+                    cols.removeChild(old)
+                break
+        # Excel stores extra padding in units of 1/256 of a digit. The precise
+        # display depends on the Normal font and DPI. Calibrated with Excel 16.
+        stored = min(Decimal(255), (int(Decimal(width) * 256) + 153) / Decimal(256))
+        for k, v in dict(min=col, max=col, width=stored, customWidth=1).items():
+            current.setAttribute(k, str(v))
+
+
+def _decorate(parts, path, spec, copies):
+    """Format existing cells independently of their contents."""
+    require(
+        isinstance(spec, dict) and set(spec) <= {"widths", "ranges", "gridlines"},
+        "Use widths and ranges.",
+    )
+    widths, ranges = spec.get("widths", {}), spec.get("ranges", [])
+    require(
+        isinstance(widths, dict)
+        and len(widths) <= 100
+        and isinstance(ranges, list)
+        and len(ranges) <= 100
+        and len(copies) <= 200,
+        "Limit formatting requests.",
+    )
+    key = "xl/styles.xml"
+    require(key in parts, "Workbook has no standard styles.")
+    with dom(parts, path) as doc, dom(parts, key) as style:
+        require(
+            not doc.getElementsByTagNameNS(MAIN, "sheetProtection"), "Protected sheet."
+        )
+        if "gridlines" in spec:
+            require(type(spec["gridlines"]) is bool, "Set gridlines to true or false.")
+            views = doc.getElementsByTagNameNS(MAIN, "sheetView")
+            if not views:
+                group = element(doc.documentElement, "sheetViews")
+                before(
+                    doc.documentElement, group, {"sheetFormatPr", "cols", "sheetData"}
+                )
+                views = [element(group, "sheetView", workbookViewId=0)]
+            for view in views:
+                view.setAttribute("showGridLines", str(int(spec["gridlines"])))
+        _widths(doc, widths)
+        cells = {n.getAttribute("r"): n for n in doc.getElementsByTagNameNS(MAIN, "c")}
+        ids = {k: n.getAttribute("s") or "0" for k, n in cells.items()}
+        groups = {}
+        for tag, child in (("fonts", "font"), ("fills", "fill"), ("cellXfs", "xf")):
+            group = style.getElementsByTagNameNS(MAIN, tag)[0]
+            items = list(group.getElementsByTagNameNS(MAIN, child))
+            groups[tag] = group, items, {n.toxml(): i for i, n in enumerate(items)}
+
+        def register(tag, node):
+            group, items, indices = groups[tag]
+            sig = node.toxml()
+            if sig not in indices:
+                require(len(items) < 64000, "Excel style limit reached.")
+                indices[sig] = len(items)
+                items.append(node)
+                group.appendChild(node)
+                group.setAttribute("count", str(len(items)))
+            return str(indices[sig])
+
+        formats = {}
+        touched = set()
+        budget = 100000
+        for rule in [{"range": k, "copy": v} for k, v in copies.items()] + ranges:
+            require(
+                isinstance(rule, dict)
+                and isinstance(rule.get("range"), str)
+                and set(rule) <= {"range", "copy", "number", "fill", "font", "wrap"}
+                and len(rule) > 1,
+                "Use range plus copy, number, fill, font or wrap.",
+            )
+            start, _, end = rule["range"].partition(":")
+            r, c = coordinate(start)
+            y, x = coordinate(end or start)
+            budget -= (y - r + 1) * (x - c + 1)
+            require(
+                r <= y <= 10001 and c <= x <= 100 and budget >= 0,
+                "Limit formatting to 100,000 cells.",
+            )
+            if "copy" in rule:
+                require(
+                    rule["copy"] in ids, "Copy from an existing cell on this sheet."
+                )
+            cache = {}
+            matched = 0
+            for j in range(c, x + 1):
+                prefix = (chr(64 + (j - 1) // 26) if j > 26 else "") + chr(
+                    65 + (j - 1) % 26
+                )
+                for i in range(r, y + 1):
+                    ref = prefix + str(i)
+                    if ref not in cells:
+                        continue
+                    cell = cells[ref]
+                    matched += 1
+                    touched.add(ref)
+                    if "copy" in rule:
+                        cell.setAttribute("s", ids[rule["copy"]])
+                        formats.pop(ref, None)
+                    if "number" in rule:
+                        require(rule["number"] in _DISPLAY, "Unknown number format.")
+                        formats[ref] = (cell, rule["number"])
+                    base = int(cell.getAttribute("s") or 0)
+                    if base not in cache:
+                        xf = groups["cellXfs"][1][base].cloneNode(True)
+                        if "fill" in rule:
+                            fill = style.createElementNS(
+                                MAIN, xf.prefix + ":fill" if xf.prefix else "fill"
+                            )
+                            pattern = element(fill, "patternFill", patternType="solid")
+                            element(pattern, "fgColor", rgb=_rgb(rule["fill"]))
+                            element(pattern, "bgColor", indexed=64)
+                            xf.setAttribute("fillId", register("fills", fill))
+                            xf.setAttribute("applyFill", "1")
+                        if "font" in rule:
+                            font = groups["fonts"][1][
+                                int(xf.getAttribute("fontId") or 0)
+                            ].cloneNode(True)
+                            for n in list(font.getElementsByTagNameNS(MAIN, "color")):
+                                font.removeChild(n)
+                            element(font, "color", rgb=_rgb(rule["font"]))
+                            xf.setAttribute("fontId", register("fonts", font))
+                            xf.setAttribute("applyFont", "1")
+                        if "wrap" in rule:
+                            require(
+                                type(rule["wrap"]) is bool,
+                                "Use true or false for wrap.",
+                            )
+                            alignment = xf.getElementsByTagNameNS(MAIN, "alignment")
+                            a = alignment[0] if alignment else element(xf, "alignment")
+                            if not alignment:
+                                before(xf, a, {"protection", "extLst"})
+                            a.setAttribute("wrapText", str(int(rule["wrap"])))
+                            xf.setAttribute("applyAlignment", "1")
+                        cache[base] = register("cellXfs", xf)
+                    cell.setAttribute("s", cache[base])
+            require(matched, "Formatting range has no existing cells.")
+        parts[key] = style.toxml(encoding="utf-8")
+        _apply_formats(parts, formats.values())
+        parts[path] = doc.toxml(encoding="utf-8")
+        return len(touched)
+
+
+def _display_review(parts):
+    notes = []
+    total = 0
+
+    def flag(tab, ref, reason):
+        nonlocal total
+        total += 1
+        if len(notes) < 20:
+            notes.append([tab, ref, reason])
+
+    styles = xmlroot(parts["xl/styles.xml"]) if "xl/styles.xml" in parts else None
+    if styles is None:
+        return {"status": "No style records"}
+    codes = {
+        n.get("numFmtId"): n.get("formatCode", "")
+        for n in styles.findall("./{*}numFmts/{*}numFmt")
+    }
+    ids = [n.get("numFmtId", "0") for n in styles.findall("./{*}cellXfs/{*}xf")]
+    shared = (
+        [text_value(x) for x in xmlroot(parts["xl/sharedStrings.xml"])]
+        if "xl/sharedStrings.xml" in parts
+        else []
+    )
+    for name, path in tabs(parts).items():
+        root = xmlroot(parts[path])
+        columns = {}
+        baseline = {}
+        widths = {}
+        for col in root.findall("./{*}cols/{*}col"):
+            for j in range(int(col.get("min")), min(100, int(col.get("max"))) + 1):
+                widths[j] = float(col.get("width", "9"))
+        for cell in root.findall("./{*}sheetData/{*}row/{*}c"):
+            ref = cell.get("r")
+            i, j = coordinate(ref)
+            value = cell.findtext("{*}v", "")
+            typ = cell.get("t", "n")
+            if typ == "inlineStr":
+                value = text_value(cell.find("{*}is"))
+            elif typ == "s":
+                value = shared[int(value)]
+            if i == 1:
+                columns[j] = _kind(value)
+                continue
+            kind = columns.get(j)
+            if not kind or (not value and cell.find("{*}f") is None):
+                continue
+            if typ != "n":
+                if typ in ("inlineStr", "s"):
+                    flag(
+                        name,
+                        ref,
+                        "Date stored as text"
+                        if kind == "date"
+                        else "Check numeric text",
+                    )
+                continue
+            fmt = ids[int(cell.get("s", "0"))] if ids else "0"
+            code = codes.get(fmt, "").lower()
+            if kind == "date" and not (
+                14 <= int(fmt) <= 22 or "y" in code or "d" in code
+            ):
+                flag(name, ref, "Possible unformatted date serial")
+            if (
+                kind == "money"
+                and int(fmt) not in (5, 6, 7, 8, 42, 44)
+                and not any(x in code for x in "$£€¥")
+            ):
+                flag(name, ref, "Check currency format")
+            if baseline.setdefault(j, fmt) != fmt:
+                flag(name, ref, "Number format differs within column")
+            if widths.get(j, 255) < (
+                10 if kind == "date" else len(value) + int(kind == "money") * 2
+            ):
+                flag(name, ref, "Check column width")
+    return {
+        "count": total,
+        "examples": notes,
+        "scope": "Visible sheets, recognized row-one headers. Widths estimated.",
+    }
+
+
 def conditional(parts, path, raw):
     rules = parse(raw)
     require(
         isinstance(rules, list) and 1 <= len(rules) <= 20,
         "Supply 1–20 conditional rules.",
     )
-    colors = {"amber": "FFFFE299", "red": "FFFFC7CE", "green": "FFC6EFCE"}
     ops = {
         "gt": "greaterThan",
         "lt": "lessThan",
@@ -3507,13 +4126,13 @@ def conditional(parts, path, raw):
                 isinstance(rule, dict)
                 and set(rule) == {"range", "op", "value", "color"}
                 and rule["op"] in ops
-                and rule["color"] in colors,
+                and isinstance(rule["color"], str),
                 "Use range, op, value, color.",
             )
             start, _, end = rule["range"].partition(":")
             a, b = coordinate(start), coordinate(end or start)
             require(
-                a[0] <= b[0] <= 10000 and a[1] <= b[1] <= 100,
+                a[0] <= b[0] <= 10001 and a[1] <= b[1] <= 100,
                 "Invalid formatting range.",
             )
             value = literal(rule["value"])
@@ -3522,7 +4141,7 @@ def conditional(parts, path, raw):
                 value = '"' + value.replace('"', '""') + '"'
             index = len(dx.getElementsByTagNameNS(MAIN, "dxf"))
             fill = element(element(element(dx, "dxf"), "fill"), "patternFill")
-            element(fill, "bgColor", rgb=colors[rule["color"]])
+            element(fill, "bgColor", rgb=_rgb(rule["color"]))
             dx.setAttribute("count", str(index + 1))
             block = element(
                 doc.documentElement, "conditionalFormatting", sqref=rule["range"]
@@ -3740,7 +4359,7 @@ def tie_outs(raw, request, review=False, vendor=False):
         start, _, end = address.upper().replace("$", "").partition(":")
         r, c = coordinate(start)
         y, x = coordinate(end or start)
-        require(c == x and r <= y <= 10000, "Use one forward column per total.")
+        require(c == x and r <= y <= 10001, "Use one forward column per total.")
         col = start.rstrip("0123456789")
         if not end:
             return numeric(read(title, start))
@@ -3764,7 +4383,7 @@ def tie_outs(raw, request, review=False, vendor=False):
         end = (token["end"] or start).upper().replace("$", "")
         r, c = coordinate(start)
         y, x = coordinate(end)
-        require(c == x and r <= y <= 10000, "Use equal-height vertical columns.")
+        require(c == x and r <= y <= 10001, "Use equal-height vertical columns.")
         return name, start.rstrip("0123456789"), r, y - r + 1
 
     def item(spec, index, text_ok=False):
@@ -4463,8 +5082,14 @@ def workpaper_report(raw, parts, names, results, read):
             ]
         )
     issues = len(exceptions) - 1
+    display = audit["formatting"]
+    for title, ref, reason in display.get("examples", []):
+        exceptions.append([title+"!"+ref, "Formatting", reason])
+    if display.get("count",0)>20:
+        exceptions.append(["Workbook","Formatting",str(display["count"]-20)+" additional warnings"])
     summary = dict(
-        status="Needs review" if issues else "No exceptions in selected checks",
+        status="Needs review" if issues or display.get("count") else "No exceptions in selected checks",
+        formatting=display,
         formula_counts=dict(counts),
         exceptions=issues,
         tie_outs=results,
@@ -4480,7 +5105,8 @@ def workpaper_report(raw, parts, names, results, read):
         ["Calculated", counts["Calculated"] + counts["Review flag"]],
         ["Unverified", counts["Unverified"]],
         ["Not scanned", counts["omitted"]],
-        ["Exception rows", issues],
+        ["Control exceptions", issues],
+        ["Formatting warnings", display.get("count","Unavailable")],
         [
             "Scope",
             "Visible sheets only. Hidden rows included. First 80 structural findings.",
@@ -4590,6 +5216,7 @@ def audit_book(raw):
             sheets=list(names),
             formulas=total,
             counts=dict(counts),
+            formatting=_display_review(parts),
             findings=problems,
             notice="Heuristic on visible sheets. First 80 findings. Verify flags and recalculate in Excel. No formula execution.",
         )
@@ -4714,6 +5341,9 @@ def _style_details(styles, index):
 
     xf = record("cellXfs", index)
     result = dict(xf.attrib)
+    alignment = xf.find("{*}alignment")
+    if alignment is not None:
+        result["alignment"] = alignment.attrib
     if xf.get("fillId") is not None:
         fill = record("fills", int(xf.get("fillId")))
         pattern = fill.find("{*}patternFill")
@@ -4785,6 +5415,10 @@ def inspect_ranges(raw, request):
         }
         result["ranges"][title] = view
         columns = root.findall("./{*}cols/{*}col")
+        sheet_view = root.find("./{*}sheetViews/{*}sheetView")
+        view["gridlines"] = sheet_view is None or sheet_view.get("showGridLines") not in ("false","0")
+        view["stored_widths"] = [[n.get("min"),n.get("max"),n.get("width")] for n in columns
+                                 if int(n.get("max")) >= c and int(n.get("min")) <= col and n.get("width")]
         for row in root.findall("./{*}sheetData/{*}row"):
             if row.get("r") and not r <= int(row.get("r")) <= last:
                 continue
@@ -4847,6 +5481,19 @@ def _format_signature(raw):
         if cell.get("s") is not None
     ]
     return layout, rows, styles
+
+
+def _preserved_layout(before, after):
+    old = xmlroot(before)
+    layout, rows, styles = _format_signature(old)
+    new_layout, new_rows, new_styles = _format_signature(after)
+    old_rows = {r.get("r") for r in old.findall("./{*}sheetData/{*}row")}
+    old_refs = {c.get("r") for c in old.findall("./{*}sheetData/{*}row/{*}c")}
+    return (
+        layout == new_layout
+        and rows == [row for row in new_rows if dict(row).get("r") in old_rows]
+        and styles == [s for s in new_styles if s[0] in old_refs]
+    )
 
 
 def edit_sheets(parts, names, params):
@@ -4926,7 +5573,7 @@ def edit_sheets(parts, names, params):
             and parts.get(path) != before.get(path)
         ):
             require(
-                _format_signature(root) == _format_signature(before[path]),
+                _preserved_layout(before[path], root),
                 "Worksheet formatting changed.",
             )
 
@@ -5005,7 +5652,7 @@ def spreadsheet(action, data, labels, p):
         if p["amount_column"]:
             col = col_index(rows, p["amount_column"])
             for row in rows[1:]:
-                row[col] = money(row[col])
+                row[col] = money(_typed(row[col],"money"))
         ids = p["image_ids"]
         sources = None
         if ids:
@@ -5018,7 +5665,15 @@ def spreadsheet(action, data, labels, p):
             for image, _, _ in sources:
                 if not png_stream(image):
                     pixels(image)
+        source_later = bool(fid and labels[fid-1].startswith("XLSX ") and _epoch(unpack(data[fid-1])))
+        _typed_rows(rows, source_later=source_later)
         raw = make_book(rows, sources)
+        parts = unpack(raw)
+        headers = list(rows[0])
+        if p["amount_column"]:
+            headers[col] = "Amount"
+        _format_table(parts, tabs(parts)["Index"], headers, generated=True)
+        raw = pack(parts)
         formulas = formula_map(p.get("formulas_json", "{}"), ["Index"], "Index")
         if formulas:
             parts = unpack(raw)
@@ -5028,9 +5683,11 @@ def spreadsheet(action, data, labels, p):
             )
             patch_cells(parts, tabs(parts)["Index"], {}, formulas)
             raw = pack(parts)
-        if p.get("table_name") or p.get("rules_json", "[]") != "[]":
+        if p.get("format_json") or p.get("table_name") or p.get("rules_json", "[]") != "[]":
             parts = unpack(raw)
             path = tabs(parts)["Index"]
+            if p.get("format_json"):
+                _decorate(parts, path, parse(p["format_json"]), {})
             if p.get("table_name"):
                 require(
                     not sources and not formulas,
@@ -5064,8 +5721,15 @@ def spreadsheet(action, data, labels, p):
             action == "revise" and "Controls" in names,
             "Regenerate legacy reviews with current controls.",
         )
+        require(not p.get("delete_tabs") and not p.get("format_json"), "Keep all coding control sheets.")
         return _record_review(parts, names, p, tab)
+    if action == "revise" and p.get("delete_tabs"):
+        require(not any(p.get(k) for k in ("format_json","sheet_edits_json","copy_to","new_tab","backup_tab","rows_json","source_id","source_tab","amount_column","highlight_cells"))
+                and not any(parse(p.get(k,"{}")) for k in ("changes_json","styles_json","formulas_json","rules_json")),
+                "Use delete_tabs alone on a new copy.")
+        return _drop_tabs(parts, names, p["delete_tabs"])
     if action == "revise" and p.get("sheet_edits_json"):
+        require(not p.get("format_json"), "Format one sheet at a time.")
         return edit_sheets(parts, names, p)
     if action == "summary":
         rows = aggregate(data, labels, fid, tab, p["group_by"], p["amount"])
@@ -5097,7 +5761,11 @@ def spreadsheet(action, data, labels, p):
             if p.get("amount_column"):
                 col = col_index(rows, p["amount_column"])
                 for row in rows[1:]:
-                    row[col] = money(row[col])
+                    row[col] = money(_typed(row[col],"money"))
+            src = p["source_id"]
+            source_later = bool(src and labels[src-1].startswith("XLSX ") and _epoch(unpack(data[src-1])))
+            _typed_rows(rows, _epoch(parts), source_later if src else _epoch(parts),
+                        literal_money=bool(src and new and not p.get("amount_column")))
             if backup:
                 require(
                     backup in names and backup != tab,
@@ -5108,6 +5776,10 @@ def spreadsheet(action, data, labels, p):
                 refresh_backup(parts, names[backup], old, rows)
             else:
                 add_tab(parts, new, rows)
+                headers = list(rows[0])
+                if p.get("amount_column"):
+                    headers[col] = "Amount"
+                _format_table(parts, tabs(parts)[new], headers)
         else:
             require(
                 not p["source_id"]
@@ -5126,16 +5798,23 @@ def spreadsheet(action, data, labels, p):
             or highlights
             or formulas
             or p.get("copy_to")
+            or styles or p.get("format_json")
             or rules != "[]",
             "Specify an edit.",
         )
         if rules != "[]":
             conditional(parts, names[tab], rules)
-        if changes or formulas or styles:
-            patch_cells(parts, names[tab], changes, formulas, styles)
+        direct = {k:v for k,v in styles.items() if k in changes or k in formulas}
+        if changes or formulas:
+            patch_cells(parts, names[tab], changes, formulas, direct)
+        formatted = 0
+        if p.get("format_json") or styles.keys() - direct.keys():
+            formatted = _decorate(parts, names[tab], parse(p.get("format_json") or "{}"),
+                                  {k:v for k,v in styles.items() if k not in direct})
         if highlights:
             highlight_cells(parts, names[tab], highlights)
         result = {
+            "formatted_cells": formatted + len(direct),
             "edited": len(changes),
             "formulas": len(formulas),
             "highlighted": len(highlights),
@@ -6687,9 +7366,11 @@ class Tools:
             pass
         return json.dumps(
             dict(
-                version="10.0.0",
+                version="10.1.0",
                 spreadsheet_tools=True,
                 calculation_report=True,
+                range_formatting=True,
+                delete_plain_tabs=True,
                 multi_sheet_edits=True,
                 max_sheets_per_call=MAX_SHEETS,
                 transaction_review=True,
@@ -6823,6 +7504,10 @@ class Tools:
                 if action in ("read", "audit"):
                     return result
                 raw, summary = result
+                if action in ("create","revise","summary"):
+                    review = json.loads(await asyncio.to_thread(audit_book, raw))
+                    summary["formatting"] = review["formatting"]
+                    summary["structural_checks"] = review["counts"]
                 if post_checks:
                     verified = json.loads(await asyncio.to_thread(tie_outs, raw, post_checks))
                     summary["tie_outs"] = verified["tie_outs"]
@@ -7232,6 +7917,7 @@ class Tools:
         image_ids: list[int] = None,
         formulas_json: str = "{}",
         table_name: str = "",
+        format_json: str = "",
         rules_json: str = "[]",
         name: str = "Workbook",
         reuse_ids: list[str] = None,
@@ -7240,7 +7926,7 @@ class Tools:
         __user__: dict | None = None,
         __request__=None,
     ) -> str:
-        """Optional table_name creates a native Table from literal rows. rules_json uses edit_excel syntax. Create Index.xlsx from a literal CSV/XLSX table by file_id OR rows_json like [["Vendor","Amount"],["Example",12.50]]. Use amount_column for numeric money. XLOOKUP accepts matching one-dimensional A1 ranges. Optional formulas_json like {"C2:C5":"=B{row}*0.05","C6":"=SUM(C2:C5)"} writes live formulas under existing headers. Optional image_ids in row order add linked backups. Return download and reuse_id. Call list_files first and use its batch_key."""
+        """Optional format_json uses edit_excel syntax for widths, gridlines and range styles. Optional table_name creates a native Table from literal rows. rules_json uses edit_excel syntax. Create Index.xlsx from a literal CSV/XLSX table by file_id OR rows_json like [["Vendor","Amount"],["Example",12.50]]. Use amount_column for numeric money. XLOOKUP accepts matching one-dimensional A1 ranges. Optional formulas_json like {"C2:C5":"=B{row}*0.05","C6":"=SUM(C2:C5)"} writes live formulas under existing headers. Optional image_ids in row order add linked backups. Return download and reuse_id. Call list_files first and use its batch_key."""
         return await self._run(
             "create",
             __metadata__,
@@ -7254,6 +7940,7 @@ class Tools:
             rows_json=rows_json,
             amount_column=amount_column,
             image_ids=image_ids,
+            format_json=format_json,
             table_name=table_name,
             rules_json=rules_json,
             formulas_json=formulas_json,
@@ -7279,6 +7966,8 @@ class Tools:
         source_tab: str = "",
         name: str = "Revised",
         reuse_ids: list[str] = None,
+        format_json: str = "",
+        delete_tabs: list[str] = None,
         sheet_edits_json: str = "",
         tie_outs_json: str = "",
         __metadata__: dict | None = None,
@@ -7286,7 +7975,7 @@ class Tools:
         __user__: dict | None = None,
         __request__=None,
     ) -> str:
-        """Edit a copy. For 9.2.3+ Coding use changes_json on O:Q only. P may be Pending or Hold only. Leave Reviewed and R to a human in Excel. Explain flags in Q. Batch up to 20 visible tabs in one call. For formatting-sensitive or multi-tab edits use sheet_edits_json by itself, for example {"Review":{"values":{"B12":"Ready"}},"Detail":{"values":{"C2":151},"formulas":{"D2":"=C2*2"}}}. Inspect with read_table ranges_json first. Use exact visible tab names. All edits succeed together or no copy is saved. Prefer roll_forward for the vendor pilot. First list_files. Repeat its reuse_ids, batch_key and file position.
+        """Edit a copy. Only when explicitly requested, use delete_tabs=["Old Detail"] alone to remove exact visible plain tabs after checking dependencies. Never infer deletion from a refresh. For new rows supply numeric amounts and ISO dates under Date headers. Format without changing values with styles_json {"B4":"B3"} or format_json {"widths":{"B":22},"gridlines":true,"ranges":[{"range":"B2:B50","copy":"B2","number":"accounting","fill":"#E0F4FF","font":"navy","wrap":true}]}. Existing cells only. Number choices money, accounting, date, percent, integer, decimal, text, general. Rules accept #RRGGBB too. For 9.2.3+ Coding use changes_json on O:Q only. P may be Pending or Hold only. Leave Reviewed and R to a human in Excel. Explain flags in Q. Batch up to 20 visible tabs in one call. For formatting-sensitive or multi-tab edits use sheet_edits_json by itself, for example {"Review":{"values":{"B12":"Ready"}},"Detail":{"values":{"C2":151},"formulas":{"D2":"=C2*2"}}}. Inspect with read_table ranges_json first. Use exact visible tab names. All edits succeed together or no copy is saved. Prefer roll_forward for the vendor pilot. First list_files. Repeat its reuse_ids, batch_key and file position.
         Use changes_json for literals only, e.g. {"B12":"Taylor"}. Use formulas_json for calculations, e.g. {"C6":"=SUM(C2:C5)","E6:E9":"=ABS(D{row})>=15"}. Check the returned counts and warnings. Copy the download link exactly.
         For backup_tab, replace ALL rows under matching headers from source_id or rows_json. Set amount_column for numeric CSV amounts. Use new_tab for a separate sheet or copy_to to duplicate a plain tab. Protected sheets allow unlocked inputs only. Options include styles_json {"B6":"C6"}, highlight_cells, rules_json [{"range":"C2:C6","op":"gt","value":100,"color":"amber"}], XLOOKUP, Invoices[Amount] and explicit array ranges like {"A19:A22":"=SORT(UNIQUE(Invoices[Vendor]))"}. For an existing single-column array inspect its anchor via read_table ranges_json and replace its entire exact range. For dynamic SUMIF with range criteria use {"F2:F4":{"spill":"=SUMIF(A2:A9,E2:E4,B2:B9)"}}. For legacy arrays use {"D2:D5":{"array":"=B2:B5*C2:C5"}}. Use tie_outs_json pairs such as [["Index!B10","Detail!B2:B9"]] to check the edited copy immediately. For final review reopen it with review_workpaper and set report_name."""
         return await self._run(
@@ -7300,6 +7989,8 @@ class Tools:
             file_id=file_id,
             tab=tab,
             changes_json=changes_json,
+            format_json=format_json,
+            delete_tabs=delete_tabs,
             sheet_edits_json=sheet_edits_json,
             tie_outs_json=tie_outs_json,
             copy_to=copy_to,
